@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import accounts as accounts_store
 from app import db
-from app.migrations import list_applied_migrations
+from app.migrations import MIGRATIONS, list_applied_migrations
 
 
 def test_durable_account_crud_parent_subsidiary_and_zero_signal_preservation(
@@ -348,7 +348,7 @@ def test_populated_legacy_database_migrates_repeatably_preserving_all_history(
 
     with db.get_db() as check_conn:
         applied = list_applied_migrations(check_conn)
-        assert [m["version"] for m in applied] == [1]
+        assert [m["version"] for m in applied] == [v for v, _, _ in MIGRATIONS]
 
     # Legacy signals preserved 100% intact (status, agent_notes, dismiss_reason)
     sig100 = db.get_signal(100)

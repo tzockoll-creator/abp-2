@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 
 from app import accounts as accounts_store
 from app import db
+from app import priorities as priority_engine
 from app.config import get_settings
 from app.pipeline.runner import retry_scan_sources, run_scan_pipeline
 from app.schemas import (
@@ -26,6 +27,7 @@ from app.schemas import (
     CsvImportPreviewRequest,
     HealthResponse,
     ProductProfileCreateRequest,
+    ProductProfilePatchRequest,
     ProductProfileResponse,
     ScanCreateRequest,
     ScanDetailResponse,
@@ -840,6 +842,29 @@ def create_product_profile_endpoint(payload: ProductProfileCreateRequest) -> Pro
     return ProductProfileResponse(**created)
 
 
+@app.patch(
+    "/api/product-profiles/{profile_id}",
+    response_model=ProductProfileResponse,
+    operation_id="update_product_profile",
+    summary="Update a saved Product / Use-Case profile",
+)
+def update_product_profile_endpoint(
+    profile_id: int,
+    payload: ProductProfilePatchRequest,
+) -> ProductProfileResponse:
+    patch_dict = payload.model_dump(exclude_unset=True)
+    try:
+        updated = accounts_store.update_product_profile(profile_id, patch_dict)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error_code": "DUPLICATE_PROFILE_NAME", "message": f"Profile name already exists ({exc})."},
+        ) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Product profile not found.")
+    return ProductProfileResponse(**updated)
+
+
 @app.delete(
     "/api/product-profiles/{profile_id}",
     status_code=204,
@@ -850,3 +875,66 @@ def delete_product_profile_endpoint(profile_id: int) -> Response:
     if not accounts_store.delete_product_profile(profile_id):
         raise HTTPException(status_code=404, detail="Product profile not found.")
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Explainable Account Priorities & Sourced Account Briefs
+# ---------------------------------------------------------------------------
+
+
+@app.get(
+    "/api/priorities",
+    operation_id="list_explainable_account_priorities",
+    summary="Rank durable Book of Business accounts across Fit, Timing, Evidence, Access, and Disqualifiers",
+)
+def list_account_priorities_endpoint(
+    product_profile_id: Optional[int] = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=50),
+    min_priority_score: float = Query(default=35.0, ge=0.0, le=100.0),
+    w_fit: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    w_timing: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    w_evidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    w_access: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    w_disqualifiers: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    save_snapshots: bool = Query(default=False, description="Persist snapshots to track priority deltas over time."),
+) -> dict[str, Any]:
+    weights: dict[str, float] = {}
+    if w_fit is not None:
+        weights["fit"] = w_fit
+    if w_timing is not None:
+        weights["timing"] = w_timing
+    if w_evidence is not None:
+        weights["evidence"] = w_evidence
+    if w_access is not None:
+        weights["access"] = w_access
+    if w_disqualifiers is not None:
+        weights["disqualifiers"] = w_disqualifiers
+
+    return priority_engine.rank_account_priorities(
+        product_profile_id=product_profile_id,
+        weights=weights or None,
+        limit=limit,
+        min_priority_score=min_priority_score,
+        save_snapshots=save_snapshots,
+    )
+
+
+@app.get(
+    "/api/accounts/{account_id}/brief",
+    operation_id="get_sourced_account_brief",
+    summary="Build a fully sourced Account Brief with traceable evidence, labeled hypotheses, and explicit unknowns",
+)
+def get_account_brief_endpoint(
+    account_id: int,
+    product_profile_id: Optional[int] = Query(default=None),
+) -> dict[str, Any]:
+    brief = priority_engine.build_account_brief(
+        account_id,
+        product_profile_id=product_profile_id,
+    )
+    if not brief:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return brief

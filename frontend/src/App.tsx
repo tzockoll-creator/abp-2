@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Radar, RefreshCw, Inbox, ChevronLeft, ChevronRight, Building2 } from "lucide-react";
+import { Radar, RefreshCw, Inbox, ChevronLeft, ChevronRight, Building2, Award } from "lucide-react";
 import {
   cancelScan,
   createScan,
@@ -30,6 +30,7 @@ import { FilterBar } from "./components/FilterBar";
 import { SignalCard } from "./components/SignalCard";
 import { AccountSignalGroup } from "./components/AccountSignalGroup";
 import { BookOfBusinessView } from "./components/BookOfBusinessView";
+import { PrioritiesView } from "./components/PrioritiesView";
 
 const PAGE_SIZE = 50;
 
@@ -43,7 +44,7 @@ const EMPTY_STATUS_COUNTS: Record<string, number> = {
 };
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<"signals" | "book">("signals");
+  const [activeTab, setActiveTab] = useState<"signals" | "book" | "priorities">("signals");
   const [accountCount, setAccountCount] = useState<number>(0);
   const [preselectedAccounts, setPreselectedAccounts] = useState<AccountItem[]>([]);
 
@@ -368,6 +369,18 @@ export default function App() {
                   {accountCount}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("priorities")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  activeTab === "priorities"
+                    ? "bg-slate-800 text-amber-300 shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Award className="h-3.5 w-3.5" />
+                Priorities
+              </button>
             </div>
 
             <button
@@ -408,7 +421,9 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === "book" ? (
+        {activeTab === "priorities" ? (
+          <PrioritiesView />
+        ) : activeTab === "book" ? (
           <BookOfBusinessView
             onAccountsChanged={(total) => setAccountCount(total)}
             onResearchAccounts={(selected) => {

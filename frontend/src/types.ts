@@ -357,3 +357,176 @@ export interface CsvImportCommitResponse {
   }>;
   row_errors: Array<{ row_number: number; errors: string[] }>;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3: Product Profiles, Explainable Priorities & Sourced Account Briefs
+// ---------------------------------------------------------------------------
+
+export interface ProductProfile {
+  id: number;
+  name: string;
+  pitch_or_pain: string;
+  target_problems: string[];
+  target_personas: string[];
+  customer_examples: string[];
+  approved_proof_points: string[];
+  differentiators: string[];
+  implementation_constraints: string[];
+  disqualifiers: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProductProfileCreatePayload {
+  name: string;
+  pitch_or_pain: string;
+  target_problems?: string[];
+  target_personas?: string[];
+  customer_examples?: string[];
+  approved_proof_points?: string[];
+  differentiators?: string[];
+  implementation_constraints?: string[];
+  disqualifiers?: string[];
+}
+
+export interface PriorityDimension {
+  score: number;
+  weight: number;
+  reasons: string[];
+}
+
+export interface PriorityWeights {
+  fit: number;
+  timing: number;
+  evidence: number;
+  access: number;
+  disqualifiers: number;
+}
+
+export interface AccountPriorityItem {
+  account_id: number;
+  account_uid: string;
+  canonical_name: string;
+  domain?: string | null;
+  industry?: string | null;
+  territory?: string | null;
+  owner?: string | null;
+  priority_score: number;
+  score_label: string;
+  recommended: boolean;
+  insufficiency_reasons: string[];
+  dimensions: {
+    fit: PriorityDimension;
+    timing: PriorityDimension;
+    evidence: PriorityDimension;
+    access: PriorityDimension;
+    disqualifiers: PriorityDimension;
+  };
+  independent_evidence_count: number;
+  distinct_sources: string[];
+  syndicated_duplicates_collapsed: number;
+  explicit_evaluation_count: number;
+  contextual_activity_count: number;
+  research_uncertainty: {
+    level: "low" | "medium" | "high";
+    researched_sources: string[];
+    failed_sources: string[];
+    pending_sources: string[];
+    coverage_ratio: number;
+  };
+  top_reasons: string[];
+  previous_priority_score?: number | null;
+  delta_priority_score?: number | null;
+  change_reasons: string[];
+  last_researched_at?: string | null;
+  product_profile_id?: number | null;
+}
+
+export interface AccountPrioritiesResponse {
+  score_disclaimer: string;
+  weights: PriorityWeights;
+  product_profile?: ProductProfile | null;
+  total_accounts_evaluated: number;
+  recommended_count: number;
+  recommended: AccountPriorityItem[];
+  insufficient_evidence_count: number;
+  insufficient_evidence: AccountPriorityItem[];
+}
+
+export interface AccountBriefResponse {
+  account: {
+    id: number;
+    account_uid: string;
+    canonical_name: string;
+    domain?: string | null;
+    industry?: string | null;
+    company_size?: string | null;
+    geography?: string | null;
+    owner?: string | null;
+    territory?: string | null;
+  };
+  product_profile?: ProductProfile | null;
+  priority: AccountPriorityItem;
+  company_overview_and_fit: Array<{
+    statement: string;
+    source_type: string;
+    evidence_ids: number[];
+  }>;
+  initiative_hypotheses: Array<{
+    label: "HYPOTHESIS";
+    title: string;
+    hypothesis: string;
+    signal_class: string;
+    supporting_evidence_ids: number[];
+    sources: string[];
+  }>;
+  why_now: Array<{
+    evidence_id: number;
+    source: string;
+    signal_class: string;
+    signal_type: string;
+    published_at?: string | null;
+    age_days?: number | null;
+    recency_weight: number;
+    statement: string;
+    source_url: string;
+  }>;
+  supporting_evidence: Array<{
+    evidence_id: number;
+    source: string;
+    scope: string;
+    activity_type: string;
+    signal_class: string;
+    title?: string | null;
+    quote: string;
+    quote_verified: boolean;
+    published_at?: string | null;
+    retrieved_at: string;
+    source_url: string;
+    confidence: number;
+    syndicated_copies_collapsed: number;
+    collapsed_evidence_ids: number[];
+  }>;
+  syndicated_duplicates_collapsed: number;
+  contrary_evidence: Array<{
+    type: string;
+    statement: string;
+    evidence_ids: number[];
+    source_url?: string | null;
+  }>;
+  unknowns: Array<{
+    topic: string;
+    status: string;
+    detail: string;
+  }>;
+  stakeholders: Array<{
+    id: number;
+    full_name: string;
+    linkedin_url?: string | null;
+    title?: string | null;
+    verification_status?: string | null;
+  }>;
+  suggested_discovery_questions: string[];
+  recommended_next_action: string;
+  generated_at: string;
+}

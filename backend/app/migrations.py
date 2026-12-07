@@ -646,8 +646,47 @@ def _migration_001_phase2_book_of_business(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migration_002_phase3_priorities_and_profiles(conn: sqlite3.Connection) -> None:
+    """Adds priority history snapshots and extended Product Profile fields (proof points & constraints)."""
+    existing_cols = {
+        str(r["name"]) for r in conn.execute("PRAGMA table_info(product_profiles)").fetchall()
+    }
+    if "approved_proof_points_json" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE product_profiles ADD COLUMN approved_proof_points_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "implementation_constraints_json" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE product_profiles ADD COLUMN implementation_constraints_json TEXT NOT NULL DEFAULT '[]'"
+        )
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS account_priority_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            product_profile_id INTEGER REFERENCES product_profiles(id) ON DELETE SET NULL,
+            priority_score REAL NOT NULL,
+            fit_score REAL NOT NULL,
+            timing_score REAL NOT NULL,
+            evidence_score REAL NOT NULL,
+            access_score REAL NOT NULL,
+            disqualifier_penalty REAL NOT NULL DEFAULT 0.0,
+            recommended INTEGER NOT NULL DEFAULT 0,
+            independent_evidence_count INTEGER NOT NULL DEFAULT 0,
+            reasons_json TEXT NOT NULL DEFAULT '[]',
+            snapshot_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_priority_snapshots_acct
+            ON account_priority_snapshots(account_id, product_profile_id, snapshot_at DESC, id DESC);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "phase2_persistent_book_of_business_and_evidence_assessments", _migration_001_phase2_book_of_business),
+    (2, "phase3_explainable_priorities_and_profile_fields", _migration_002_phase3_priorities_and_profiles),
 ]
 
 

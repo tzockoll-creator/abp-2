@@ -730,8 +730,22 @@ class ProductProfileCreateRequest(BaseModel):
     target_problems: list[str] = Field(default_factory=list)
     target_personas: list[str] = Field(default_factory=list)
     customer_examples: list[str] = Field(default_factory=list)
+    approved_proof_points: list[str] = Field(default_factory=list)
     differentiators: list[str] = Field(default_factory=list)
+    implementation_constraints: list[str] = Field(default_factory=list)
     disqualifiers: list[str] = Field(default_factory=list)
+
+
+class ProductProfilePatchRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=160)
+    pitch_or_pain: Optional[str] = Field(default=None, min_length=5, max_length=4000)
+    target_problems: Optional[list[str]] = None
+    target_personas: Optional[list[str]] = None
+    customer_examples: Optional[list[str]] = None
+    approved_proof_points: Optional[list[str]] = None
+    differentiators: Optional[list[str]] = None
+    implementation_constraints: Optional[list[str]] = None
+    disqualifiers: Optional[list[str]] = None
 
 
 class ProductProfileResponse(BaseModel):
@@ -741,7 +755,9 @@ class ProductProfileResponse(BaseModel):
     target_problems: list[str] = Field(default_factory=list)
     target_personas: list[str] = Field(default_factory=list)
     customer_examples: list[str] = Field(default_factory=list)
+    approved_proof_points: list[str] = Field(default_factory=list)
     differentiators: list[str] = Field(default_factory=list)
+    implementation_constraints: list[str] = Field(default_factory=list)
     disqualifiers: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str

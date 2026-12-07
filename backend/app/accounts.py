@@ -1432,6 +1432,7 @@ def list_account_assessments(account_id: int, limit: int = 100) -> list[dict[str
 
 
 def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
     return {
         "id": int(row["id"]),
         "name": str(row["name"]),
@@ -1439,7 +1440,17 @@ def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
         "target_problems": _safe_json(row["target_problems_json"], []),
         "target_personas": _safe_json(row["target_personas_json"], []),
         "customer_examples": _safe_json(row["customer_examples_json"], []),
+        "approved_proof_points": (
+            _safe_json(row["approved_proof_points_json"], [])
+            if "approved_proof_points_json" in keys
+            else []
+        ),
         "differentiators": _safe_json(row["differentiators_json"], []),
+        "implementation_constraints": (
+            _safe_json(row["implementation_constraints_json"], [])
+            if "implementation_constraints_json" in keys
+            else []
+        ),
         "disqualifiers": _safe_json(row["disqualifiers_json"], []),
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
@@ -1459,9 +1470,10 @@ def create_product_profile(payload: dict[str, Any]) -> dict[str, Any]:
             """
             INSERT INTO product_profiles (
                 name, pitch_or_pain, target_problems_json, target_personas_json,
-                customer_examples_json, differentiators_json, disqualifiers_json,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                customer_examples_json, approved_proof_points_json,
+                differentiators_json, implementation_constraints_json,
+                disqualifiers_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(payload["name"]).strip(),
@@ -1469,7 +1481,9 @@ def create_product_profile(payload: dict[str, Any]) -> dict[str, Any]:
                 json.dumps(payload.get("target_problems") or []),
                 json.dumps(payload.get("target_personas") or []),
                 json.dumps(payload.get("customer_examples") or []),
+                json.dumps(payload.get("approved_proof_points") or []),
                 json.dumps(payload.get("differentiators") or []),
+                json.dumps(payload.get("implementation_constraints") or []),
                 json.dumps(payload.get("disqualifiers") or []),
                 now,
                 now,
@@ -1478,6 +1492,39 @@ def create_product_profile(payload: dict[str, Any]) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM product_profiles WHERE id = ?", (int(cur.lastrowid),)).fetchone()
         assert row is not None
         return _row_to_profile(row)
+
+
+def update_product_profile(profile_id: int, patch: dict[str, Any]) -> Optional[dict[str, Any]]:
+    now = utc_now_iso()
+    with get_db() as conn:
+        existing = conn.execute("SELECT * FROM product_profiles WHERE id = ?", (profile_id,)).fetchone()
+        if not existing:
+            return None
+        assignments = ["updated_at = ?"]
+        params: list[Any] = [now]
+        for text_col in ("name", "pitch_or_pain"):
+            if text_col in patch and patch[text_col]:
+                assignments.append(f"{text_col} = ?")
+                params.append(str(patch[text_col]).strip())
+        for json_col, field_name in (
+            ("target_problems_json", "target_problems"),
+            ("target_personas_json", "target_personas"),
+            ("customer_examples_json", "customer_examples"),
+            ("approved_proof_points_json", "approved_proof_points"),
+            ("differentiators_json", "differentiators"),
+            ("implementation_constraints_json", "implementation_constraints"),
+            ("disqualifiers_json", "disqualifiers"),
+        ):
+            if field_name in patch and patch[field_name] is not None:
+                assignments.append(f"{json_col} = ?")
+                params.append(json.dumps(patch[field_name]))
+        params.append(profile_id)
+        conn.execute(
+            f"UPDATE product_profiles SET {', '.join(assignments)} WHERE id = ?",
+            params,
+        )
+        updated = conn.execute("SELECT * FROM product_profiles WHERE id = ?", (profile_id,)).fetchone()
+        return _row_to_profile(updated) if updated else None
 
 
 def get_product_profile(profile_id: int) -> Optional[dict[str, Any]]:

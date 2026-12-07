@@ -1,12 +1,17 @@
 import type {
+  AccountBriefResponse,
   AccountCreatePayload,
   AccountItem,
   AccountListResponse,
+  AccountPrioritiesResponse,
   CsvImportCommitResponse,
   CsvImportPreviewResponse,
   CsvImportResolution,
   DismissReason,
   HealthStatus,
+  PriorityWeights,
+  ProductProfile,
+  ProductProfileCreatePayload,
   ScanCreatePayload,
   ScanDetail,
   ScanSummary,
@@ -234,4 +239,74 @@ export async function commitAccountsCsv(
     }),
   });
   return parseResponse<CsvImportCommitResponse>(resp);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Product Profiles, Explainable Account Priorities & Account Briefs
+// ---------------------------------------------------------------------------
+
+export async function fetchProductProfiles(): Promise<ProductProfile[]> {
+  const resp = await fetch(`${API_BASE}/api/product-profiles`);
+  return parseResponse<ProductProfile[]>(resp);
+}
+
+export async function createProductProfile(
+  payload: ProductProfileCreatePayload
+): Promise<ProductProfile> {
+  const resp = await fetch(`${API_BASE}/api/product-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse<ProductProfile>(resp);
+}
+
+export async function deleteProductProfile(profileId: number): Promise<void> {
+  const resp = await fetch(`${API_BASE}/api/product-profiles/${profileId}`, {
+    method: "DELETE",
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to delete product profile (${resp.status})`);
+  }
+}
+
+export async function fetchAccountPriorities(options?: {
+  productProfileId?: number | null;
+  limit?: number;
+  weights?: Partial<PriorityWeights>;
+  saveSnapshots?: boolean;
+}): Promise<AccountPrioritiesResponse> {
+  const params = new URLSearchParams();
+  if (options?.productProfileId) {
+    params.set("product_profile_id", String(options.productProfileId));
+  }
+  if (typeof options?.limit === "number") {
+    params.set("limit", String(options.limit));
+  }
+  if (options?.weights) {
+    if (typeof options.weights.fit === "number") params.set("w_fit", options.weights.fit.toFixed(2));
+    if (typeof options.weights.timing === "number") params.set("w_timing", options.weights.timing.toFixed(2));
+    if (typeof options.weights.evidence === "number") params.set("w_evidence", options.weights.evidence.toFixed(2));
+    if (typeof options.weights.access === "number") params.set("w_access", options.weights.access.toFixed(2));
+    if (typeof options.weights.disqualifiers === "number") {
+      params.set("w_disqualifiers", options.weights.disqualifiers.toFixed(2));
+    }
+  }
+  if (options?.saveSnapshots) {
+    params.set("save_snapshots", "true");
+  }
+  const resp = await fetch(`${API_BASE}/api/priorities?${params.toString()}`);
+  return parseResponse<AccountPrioritiesResponse>(resp);
+}
+
+export async function fetchAccountBrief(
+  accountId: number,
+  productProfileId?: number | null
+): Promise<AccountBriefResponse> {
+  const params = new URLSearchParams();
+  if (productProfileId) {
+    params.set("product_profile_id", String(productProfileId));
+  }
+  const resp = await fetch(`${API_BASE}/api/accounts/${accountId}/brief?${params.toString()}`);
+  return parseResponse<AccountBriefResponse>(resp);
 }
