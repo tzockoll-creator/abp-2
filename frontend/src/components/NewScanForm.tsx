@@ -1,11 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Play, Sparkles, Zap, AlertTriangle } from "lucide-react";
-import type { HealthStatus, ScanCreatePayload, SignalSource } from "../types";
+import type { AccountItem, HealthStatus, ScanCreatePayload, SignalSource } from "../types";
 
 interface NewScanFormProps {
   onSubmit: (payload: ScanCreatePayload) => Promise<void>;
   isSubmitting: boolean;
   health: HealthStatus | null;
+  preselectedAccounts?: AccountItem[];
+  onClearPreselected?: () => void;
 }
 
 const SAMPLE_PITCH =
@@ -67,15 +69,35 @@ function parseAccountList(raw: string): string[] {
   return accounts;
 }
 
-export function NewScanForm({ onSubmit, isSubmitting, health }: NewScanFormProps) {
+export function NewScanForm({
+  onSubmit,
+  isSubmitting,
+  health,
+  preselectedAccounts,
+  onClearPreselected,
+}: NewScanFormProps) {
   const [pitchOrPain, setPitchOrPain] = useState("");
   const [accountsInput, setAccountsInput] = useState("");
+  const [linkedAccountIds, setLinkedAccountIds] = useState<number[]>([]);
   const [territoryOrFocus, setTerritoryOrFocus] = useState("");
   const [selectedSources, setSelectedSources] = useState<SignalSource[]>(DEFAULT_SELECTED_SOURCES);
   const [maxPostsPerQuery, setMaxPostsPerQuery] = useState(15);
   const [maxAgeDays, setMaxAgeDays] = useState(90);
   const [includeComments, setIncludeComments] = useState(true);
   const [enrichWinners, setEnrichWinners] = useState(false);
+
+  useEffect(() => {
+    if (preselectedAccounts && preselectedAccounts.length > 0) {
+      setAccountsInput(preselectedAccounts.map((a) => a.canonical_name).join("\n"));
+      setLinkedAccountIds(preselectedAccounts.map((a) => a.id));
+      const territories = Array.from(
+        new Set(preselectedAccounts.map((a) => a.territory).filter(Boolean))
+      );
+      if (territories.length === 1 && territories[0]) {
+        setTerritoryOrFocus(territories[0]);
+      }
+    }
+  }, [preselectedAccounts]);
 
   const parsedAccounts = parseAccountList(accountsInput);
   const canSubmit =
@@ -100,6 +122,7 @@ export function NewScanForm({ onSubmit, isSubmitting, health }: NewScanFormProps
     await onSubmit({
       pitch_or_pain: pitchOrPain.trim(),
       target_accounts: parsedAccounts.length > 0 ? parsedAccounts : undefined,
+      account_ids: linkedAccountIds.length > 0 ? linkedAccountIds : undefined,
       territory_or_focus: territoryOrFocus.trim() || undefined,
       sources: selectedSources,
       max_posts_per_query: maxPostsPerQuery,
@@ -108,6 +131,10 @@ export function NewScanForm({ onSubmit, isSubmitting, health }: NewScanFormProps
       enrich_winners: enrichWinners,
       mock,
     });
+    if (linkedAccountIds.length > 0) {
+      setLinkedAccountIds([]);
+      onClearPreselected?.();
+    }
   };
 
   const handleFormSubmit = (e: FormEvent) => {

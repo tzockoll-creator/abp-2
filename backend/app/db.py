@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 from app.config import DEFAULT_MAX_RETRIES_PER_SCAN, SCORING_VERSION, get_settings
+from app.migrations import apply_migrations
 
 TERMINAL_SCAN_STATUSES = {"completed", "partial", "failed", "cancelled", "interrupted"}
 
@@ -365,6 +366,7 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_signals_pitch_version ON signals(activity_urn, pitch_fingerprint, scoring_version)"
         )
+        apply_migrations(conn)
 
 
 def _safe_json_loads(raw: Optional[str], fallback: Any) -> Any:
@@ -1553,4 +1555,9 @@ def update_signal(
             )
             if cur.rowcount == 0:
                 return None
+            # Keep normalized `assessments` row in sync with legacy signal triage changes
+            conn.execute(
+                f"UPDATE assessments SET {', '.join(assignments)} WHERE legacy_signal_id = ?",
+                params,
+            )
     return get_signal(signal_id)

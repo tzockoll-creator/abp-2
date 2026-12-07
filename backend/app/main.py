@@ -5,18 +5,28 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import sqlite3
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Iterator, Optional
+from typing import Any, AsyncIterator, Iterator, Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
+from app import accounts as accounts_store
 from app import db
 from app.config import get_settings
 from app.pipeline.runner import retry_scan_sources, run_scan_pipeline
 from app.schemas import (
+    AccountCreateRequest,
+    AccountListResponse,
+    AccountPatchRequest,
+    AccountResponse,
+    CsvImportCommitRequest,
+    CsvImportPreviewRequest,
     HealthResponse,
+    ProductProfileCreateRequest,
+    ProductProfileResponse,
     ScanCreateRequest,
     ScanDetailResponse,
     ScanRetryRequest,
@@ -114,11 +124,47 @@ async def create_scan_endpoint(
 ) -> ScanDetailResponse:
     settings = get_settings()
     mode = "mock" if payload.mock else "live"
-    target_accounts = payload.resolved_target_accounts()
-    display_account = payload.resolved_display_account_name()
-    selected_sources = list(payload.sources)
-    request_payload = payload.normalized_request_payload(scoring_version=settings.scoring_version)
-    request_fingerprint = payload.compute_fingerprint(scoring_version=settings.scoring_version)
+
+    # Merge durable Book of Business accounts if `account_ids` were provided
+    linked_account_ids: list[int] = []
+    merged_targets = list(payload.resolved_target_accounts())
+    merged_github_orgs = dict(payload.github_orgs or {})
+    merged_domain = payload.account_domain
+    if payload.account_ids:
+        seen_names = {n.lower() for n in merged_targets}
+        for aid in dict.fromkeys(payload.account_ids):
+            acct = accounts_store.get_account(int(aid))
+            if not acct:
+                continue
+            linked_account_ids.append(int(acct["id"]))
+            cname = str(acct["canonical_name"]).strip()
+            if cname and cname.lower() not in seen_names:
+                seen_names.add(cname.lower())
+                merged_targets.append(cname)
+            gh_slug = (acct.get("source_identifiers") or {}).get("github_org")
+            if gh_slug and cname not in merged_github_orgs:
+                merged_github_orgs[cname] = str(gh_slug)
+            if len(payload.account_ids) == 1 and not merged_domain and acct.get("domain"):
+                merged_domain = str(acct["domain"])
+
+    effective_payload = payload.model_copy(
+        update={
+            "target_accounts": merged_targets[:50],
+            "github_orgs": merged_github_orgs,
+            "account_domain": merged_domain,
+        }
+    )
+    target_accounts = effective_payload.resolved_target_accounts()
+    display_account = effective_payload.resolved_display_account_name()
+    selected_sources = list(effective_payload.sources)
+    request_payload = effective_payload.normalized_request_payload(
+        scoring_version=settings.scoring_version
+    )
+    request_payload["account_ids"] = linked_account_ids
+    request_payload["product_profile_id"] = payload.product_profile_id
+    request_fingerprint = effective_payload.compute_fingerprint(
+        scoring_version=settings.scoring_version
+    )
 
     if payload.reuse_within_hours is not None:
         existing = db.find_recent_matching_scan(
@@ -187,7 +233,7 @@ async def create_scan_endpoint(
 
     scan_id = db.create_scan(
         account_name=display_account,
-        account_domain=payload.account_domain,
+        account_domain=effective_payload.account_domain,
         pitch_or_pain=payload.pitch_or_pain,
         mode=mode,
         target_accounts=target_accounts,
@@ -199,12 +245,14 @@ async def create_scan_endpoint(
         scoring_version=settings.scoring_version,
         max_retries=settings.max_retries_per_scan,
     )
+    if linked_account_ids:
+        accounts_store.link_scan_accounts(scan_id, linked_account_ids)
 
     if wait:
         completed_scan = await run_scan_pipeline(
             scan_id,
             sources=selected_sources,
-            github_orgs=payload.github_orgs,
+            github_orgs=merged_github_orgs,
             max_posts_per_query=payload.max_posts_per_query,
             max_age_days=payload.max_age_days,
             include_comments=payload.include_comments,
@@ -217,7 +265,7 @@ async def create_scan_endpoint(
         run_scan_pipeline,
         scan_id,
         sources=selected_sources,
-        github_orgs=payload.github_orgs,
+        github_orgs=merged_github_orgs,
         max_posts_per_query=payload.max_posts_per_query,
         max_age_days=payload.max_age_days,
         include_comments=payload.include_comments,
@@ -581,3 +629,224 @@ def update_signal_endpoint(signal_id: int, payload: SignalPatchRequest) -> Signa
     if not updated:
         raise HTTPException(status_code=404, detail="Signal not found.")
     return SignalResponse(**updated)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Persistent Book of Business (Accounts, CSV Import, Profiles)
+# ---------------------------------------------------------------------------
+
+
+@app.get(
+    "/api/accounts",
+    response_model=AccountListResponse,
+    operation_id="list_accounts",
+    summary="List durable Book of Business accounts with research coverage, freshness, and signal counts",
+)
+def list_accounts_endpoint(
+    search: Optional[str] = Query(default=None, description="Search canonical name, original name, domain, or CRM ID"),
+    territory: Optional[str] = Query(default=None),
+    owner: Optional[str] = Query(default=None),
+    match_status: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> AccountListResponse:
+    page = accounts_store.list_accounts(
+        search=search,
+        territory=territory,
+        owner=owner,
+        match_status=match_status,
+        limit=limit,
+        offset=offset,
+    )
+    return AccountListResponse(
+        items=[AccountResponse(**item) for item in page["items"]],
+        total=page["total"],
+        limit=page["limit"],
+        offset=page["offset"],
+        has_more=page["has_more"],
+    )
+
+
+@app.post(
+    "/api/accounts",
+    response_model=AccountResponse,
+    status_code=201,
+    operation_id="create_account",
+    summary="Create a durable Book of Business account record independent of scans",
+)
+def create_account_endpoint(payload: AccountCreateRequest) -> AccountResponse:
+    try:
+        created = accounts_store.create_account(payload.model_dump())
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "DUPLICATE_ACCOUNT_IDENTIFIER",
+                "message": f"An account with that CRM ID or domain already exists ({exc}).",
+            },
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return AccountResponse(**created)
+
+
+@app.post(
+    "/api/accounts/import/preview",
+    operation_id="preview_accounts_csv_import",
+    summary="Validate a CSV book of business with column mapping, row-level errors, and ambiguity candidates",
+)
+def preview_accounts_import_endpoint(payload: CsvImportPreviewRequest) -> dict[str, Any]:
+    return accounts_store.preview_csv_import(
+        payload.csv_text,
+        column_mapping=payload.column_mapping,
+    )
+
+
+@app.post(
+    "/api/accounts/import/commit",
+    operation_id="commit_accounts_csv_import",
+    summary="Idempotently import/update accounts from CSV with explicit ambiguity resolutions",
+)
+def commit_accounts_import_endpoint(payload: CsvImportCommitRequest) -> dict[str, Any]:
+    resolutions_dict = {
+        k: v.model_dump() for k, v in (payload.resolutions or {}).items()
+    }
+    return accounts_store.commit_csv_import(
+        payload.csv_text,
+        column_mapping=payload.column_mapping,
+        resolutions=resolutions_dict,
+    )
+
+
+@app.get(
+    "/api/accounts/{account_id}",
+    response_model=AccountResponse,
+    operation_id="get_account",
+    summary="Get a single durable Book of Business account with research coverage and freshness",
+)
+def get_account_endpoint(account_id: int) -> AccountResponse:
+    acct = accounts_store.get_account(account_id)
+    if not acct:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return AccountResponse(**acct)
+
+
+@app.patch(
+    "/api/accounts/{account_id}",
+    response_model=AccountResponse,
+    operation_id="update_account",
+    summary="Update durable account metadata, notes, territory, owner, technologies, or parent relationship",
+)
+def update_account_endpoint(account_id: int, payload: AccountPatchRequest) -> AccountResponse:
+    patch_dict = payload.model_dump(exclude_unset=True)
+    try:
+        updated = accounts_store.update_account(account_id, patch_dict)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "DUPLICATE_ACCOUNT_IDENTIFIER",
+                "message": f"CRM ID or domain conflicts with another account ({exc}).",
+            },
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return AccountResponse(**updated)
+
+
+@app.delete(
+    "/api/accounts/{account_id}",
+    status_code=204,
+    operation_id="delete_account",
+    summary="Delete a Book of Business account record",
+)
+def delete_account_endpoint(account_id: int) -> Response:
+    deleted = accounts_store.delete_account(account_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return Response(status_code=204)
+
+
+@app.get(
+    "/api/accounts/{account_id}/evidence",
+    operation_id="list_account_evidence",
+    summary="List raw source evidence preserved for an account (separate from assessments)",
+)
+def list_account_evidence_endpoint(
+    account_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    if not accounts_store.get_account(account_id):
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return accounts_store.list_account_evidence(account_id, limit=limit)
+
+
+@app.get(
+    "/api/accounts/{account_id}/assessments",
+    operation_id="list_account_assessments",
+    summary="List pitch/version-scoped assessments linked to an account's evidence",
+)
+def list_account_assessments_endpoint(
+    account_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    if not accounts_store.get_account(account_id):
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return accounts_store.list_account_assessments(account_id, limit=limit)
+
+
+@app.get(
+    "/api/product-profiles",
+    response_model=list[ProductProfileResponse],
+    operation_id="list_product_profiles",
+    summary="List reusable Product / Use-Case profiles",
+)
+def list_product_profiles_endpoint() -> list[ProductProfileResponse]:
+    return [ProductProfileResponse(**p) for p in accounts_store.list_product_profiles()]
+
+
+@app.post(
+    "/api/product-profiles",
+    response_model=ProductProfileResponse,
+    status_code=201,
+    operation_id="create_product_profile",
+    summary="Create a reusable Product / Use-Case profile",
+)
+def create_product_profile_endpoint(payload: ProductProfileCreateRequest) -> ProductProfileResponse:
+    try:
+        created = accounts_store.create_product_profile(payload.model_dump())
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error_code": "DUPLICATE_PROFILE_NAME", "message": f"Profile name already exists ({exc})."},
+        ) from exc
+    return ProductProfileResponse(**created)
+
+
+@app.delete(
+    "/api/product-profiles/{profile_id}",
+    status_code=204,
+    operation_id="delete_product_profile",
+    summary="Delete a saved Product / Use-Case profile",
+)
+def delete_product_profile_endpoint(profile_id: int) -> Response:
+    if not accounts_store.delete_product_profile(profile_id):
+        raise HTTPException(status_code=404, detail="Product profile not found.")
+    return Response(status_code=204)

@@ -193,6 +193,8 @@ export interface SignalPageResponse {
 export interface ScanCreatePayload {
   pitch_or_pain: string;
   target_accounts?: string[];
+  account_ids?: number[];
+  product_profile_id?: number;
   territory_or_focus?: string;
   sources: SignalSource[];
   max_posts_per_query: number;
@@ -200,4 +202,158 @@ export interface ScanCreatePayload {
   include_comments: boolean;
   enrich_winners: boolean;
   mock: boolean;
+}
+
+export type AccountMatchStatus = "resolved" | "ambiguous" | "unverified";
+export type CoverageStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "empty"
+  | "failed"
+  | "skipped"
+  | "unavailable";
+
+export interface KnownTechnology {
+  name: string;
+  category?: string | null;
+  source?: string;
+  verified_at?: string | null;
+}
+
+export interface SourceCoverageItem {
+  source: string;
+  status: CoverageStatus;
+  last_scan_id?: number | null;
+  last_researched_at?: string | null;
+  last_signal_at?: string | null;
+  items_found: number;
+  last_error?: string | null;
+  warnings: string[];
+}
+
+export interface AccountItem {
+  id: number;
+  account_uid: string;
+  crm_id?: string | null;
+  original_name: string;
+  canonical_name: string;
+  domain?: string | null;
+  source_identifiers: Record<string, string>;
+  parent_account_id?: number | null;
+  parent_account_name?: string | null;
+  subsidiary_count: number;
+  industry?: string | null;
+  company_size?: string | null;
+  geography?: string | null;
+  business_context?: string | null;
+  known_technologies: KnownTechnology[];
+  owner?: string | null;
+  territory?: string | null;
+  notes?: string | null;
+  existing_relationships?: string | null;
+  opportunity_context?: string | null;
+  match_status: AccountMatchStatus;
+  ambiguity_notes?: string | null;
+  coverage: Record<string, SourceCoverageItem>;
+  last_researched_at?: string | null;
+  latest_signal_at?: string | null;
+  signal_count: number;
+  evidence_count: number;
+  people_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccountListResponse {
+  items: AccountItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface AccountCreatePayload {
+  canonical_name: string;
+  original_name?: string;
+  crm_id?: string;
+  domain?: string;
+  industry?: string;
+  company_size?: string;
+  geography?: string;
+  owner?: string;
+  territory?: string;
+  notes?: string;
+  business_context?: string;
+  existing_relationships?: string;
+  opportunity_context?: string;
+  known_technologies?: string[];
+  source_identifiers?: Record<string, string>;
+}
+
+export interface CsvAmbiguousCandidate {
+  id: number;
+  canonical_name: string;
+  domain?: string | null;
+  crm_id?: string | null;
+  reason: string;
+  similarity: number;
+}
+
+export interface CsvImportRowPreview {
+  row_number: number;
+  action: "create" | "update" | "ambiguous" | "error";
+  errors: string[];
+  warnings: string[];
+  matched_account?: {
+    id: number;
+    canonical_name: string;
+    domain?: string | null;
+    crm_id?: string | null;
+  } | null;
+  match_reason?: string | null;
+  ambiguous_candidates: CsvAmbiguousCandidate[];
+  parsed: {
+    canonical_name: string;
+    crm_id?: string | null;
+    domain?: string | null;
+    industry?: string | null;
+    territory?: string | null;
+    owner?: string | null;
+  };
+}
+
+export interface CsvImportPreviewResponse {
+  headers: string[];
+  column_mapping: Record<string, string>;
+  summary: {
+    total_rows: number;
+    to_create: number;
+    to_update: number;
+    ambiguous: number;
+    errors: number;
+  };
+  rows: CsvImportRowPreview[];
+}
+
+export interface CsvImportResolution {
+  action: "create_new" | "update_existing" | "skip";
+  target_account_id?: number | null;
+}
+
+export interface CsvImportCommitResponse {
+  created_count: number;
+  updated_count: number;
+  skipped_count: number;
+  unresolved_ambiguous_count: number;
+  error_count: number;
+  created_ids: number[];
+  updated_ids: number[];
+  unresolved_ambiguous: Array<{
+    row_number: number;
+    canonical_name: string;
+    reason?: string;
+    candidates: CsvAmbiguousCandidate[];
+  }>;
+  row_errors: Array<{ row_number: number; errors: string[] }>;
 }

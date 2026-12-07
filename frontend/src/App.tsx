@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Radar, RefreshCw, Inbox, ChevronLeft, ChevronRight } from "lucide-react";
+import { Radar, RefreshCw, Inbox, ChevronLeft, ChevronRight, Building2 } from "lucide-react";
 import {
   cancelScan,
   createScan,
+  fetchAccounts,
   fetchHealth,
   fetchScan,
   fetchScans,
@@ -12,6 +13,7 @@ import {
   retryScan,
 } from "./api";
 import type {
+  AccountItem,
   DismissReason,
   HealthStatus,
   ScanCreatePayload,
@@ -27,6 +29,7 @@ import { DiscoveryDrawer } from "./components/DiscoveryDrawer";
 import { FilterBar } from "./components/FilterBar";
 import { SignalCard } from "./components/SignalCard";
 import { AccountSignalGroup } from "./components/AccountSignalGroup";
+import { BookOfBusinessView } from "./components/BookOfBusinessView";
 
 const PAGE_SIZE = 50;
 
@@ -40,6 +43,10 @@ const EMPTY_STATUS_COUNTS: Record<string, number> = {
 };
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState<"signals" | "book">("signals");
+  const [accountCount, setAccountCount] = useState<number>(0);
+  const [preselectedAccounts, setPreselectedAccounts] = useState<AccountItem[]>([]);
+
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [scans, setScans] = useState<ScanSummary[]>([]);
   const [activeScan, setActiveScan] = useState<ScanDetail | null>(null);
@@ -118,9 +125,14 @@ export default function App() {
 
   const loadInitialState = useCallback(async () => {
     try {
-      const [healthData, scanList] = await Promise.all([fetchHealth(), fetchScans()]);
+      const [healthData, scanList, acctPage] = await Promise.all([
+        fetchHealth(),
+        fetchScans(),
+        fetchAccounts({ limit: 1 }),
+      ]);
       setHealth(healthData);
       setScans(scanList);
+      setAccountCount(acctPage.total);
       if (scanList.length > 0) {
         const latestDetail = await fetchScan(scanList[0].id);
         setActiveScan(latestDetail);
@@ -327,14 +339,46 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadSignals()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-white transition-colors"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoadingSignals ? "animate-spin" : ""}`} />
-            Refresh Feed
-          </button>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab("signals")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  activeTab === "signals"
+                    ? "bg-slate-800 text-emerald-300 shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Radar className="h-3.5 w-3.5" />
+                Signal Feed
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("book")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  activeTab === "book"
+                    ? "bg-slate-800 text-cyan-300 shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                Book of Business
+                <span className="rounded-full bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                  {accountCount}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadSignals()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-white transition-colors"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingSignals ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          </div>
         </div>
       </header>
 
@@ -364,6 +408,15 @@ export default function App() {
           </div>
         )}
 
+        {activeTab === "book" ? (
+          <BookOfBusinessView
+            onAccountsChanged={(total) => setAccountCount(total)}
+            onResearchAccounts={(selected) => {
+              setPreselectedAccounts(selected);
+              setActiveTab("signals");
+            }}
+          />
+        ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Left Sidebar */}
           <aside className="space-y-4 lg:col-span-4">
@@ -371,6 +424,8 @@ export default function App() {
               onSubmit={handleStartScan}
               isSubmitting={isSubmittingScan}
               health={health}
+              preselectedAccounts={preselectedAccounts}
+              onClearPreselected={() => setPreselectedAccounts([])}
             />
             <PipelineTracker
               activeScan={activeScan}
@@ -514,6 +569,7 @@ export default function App() {
             )}
           </section>
         </div>
+        )}
       </main>
     </div>
   );

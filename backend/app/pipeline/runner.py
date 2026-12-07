@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Any, Optional
 
+from app import accounts as accounts_store
 from app import db
 from app.config import (
     DEFAULT_MAX_AGE_DAYS,
@@ -420,6 +421,7 @@ async def run_scan_pipeline(
         # Stage 2: Parallel Multi-Source Signal Collection (Fault-Isolated)
         # ------------------------------------------------------------------
         _check_cancel()
+        accounts_store.mark_account_coverage_running(scan_id, enabled_sources)
         db.update_scan_progress(
             scan_id,
             current_step="searching_posts",
@@ -457,6 +459,13 @@ async def run_scan_pipeline(
         ):
             final_status, detail, err_msg = _compute_final_scan_outcome(
                 enabled_sources, source_results, high_intent_count=0, total_scored=0
+            )
+            accounts_store.sync_scan_outcomes_to_book_of_business(
+                scan_id,
+                source_results=source_results,
+                pitch_fingerprint=pitch_fp,
+                scoring_version=scoring_version,
+                product_profile_id=(scan.get("request_payload") or {}).get("product_profile_id"),
             )
             db.update_scan_progress(
                 scan_id,
@@ -663,6 +672,13 @@ async def run_scan_pipeline(
             source_results,
             high_intent_count=len(high_intent_signals),
             total_scored=len(scored_signals),
+        )
+        accounts_store.sync_scan_outcomes_to_book_of_business(
+            scan_id,
+            source_results=source_results,
+            pitch_fingerprint=pitch_fp,
+            scoring_version=scoring_version,
+            product_profile_id=(scan.get("request_payload") or {}).get("product_profile_id"),
         )
         db.update_scan_progress(
             scan_id,
@@ -959,6 +975,13 @@ async def retry_scan_sources(
             source_results,
             high_intent_count=high_intent_total,
             total_scored=total_scored,
+        )
+        accounts_store.sync_scan_outcomes_to_book_of_business(
+            scan_id,
+            source_results=source_results,
+            pitch_fingerprint=pitch_fp,
+            scoring_version=scoring_version,
+            product_profile_id=saved_req.get("product_profile_id"),
         )
         db.update_scan_progress(
             scan_id,

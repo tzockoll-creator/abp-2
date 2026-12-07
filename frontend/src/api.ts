@@ -1,4 +1,10 @@
 import type {
+  AccountCreatePayload,
+  AccountItem,
+  AccountListResponse,
+  CsvImportCommitResponse,
+  CsvImportPreviewResponse,
+  CsvImportResolution,
   DismissReason,
   HealthStatus,
   ScanCreatePayload,
@@ -145,4 +151,87 @@ export async function patchSignal(
     body: JSON.stringify(patch),
   });
   return parseResponse<SignalItem>(resp);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: Book of Business Accounts & CSV Import
+// ---------------------------------------------------------------------------
+
+export async function fetchAccounts(filters?: {
+  search?: string;
+  territory?: string;
+  owner?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AccountListResponse> {
+  const params = new URLSearchParams();
+  if (filters?.search) params.set("search", filters.search);
+  if (filters?.territory) params.set("territory", filters.territory);
+  if (filters?.owner) params.set("owner", filters.owner);
+  if (typeof filters?.limit === "number") params.set("limit", String(filters.limit));
+  if (typeof filters?.offset === "number") params.set("offset", String(filters.offset));
+  const resp = await fetch(`${API_BASE}/api/accounts?${params.toString()}`);
+  return parseResponse<AccountListResponse>(resp);
+}
+
+export async function createAccount(payload: AccountCreatePayload): Promise<AccountItem> {
+  const resp = await fetch(`${API_BASE}/api/accounts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse<AccountItem>(resp);
+}
+
+export async function patchAccount(
+  accountId: number,
+  patch: Partial<AccountCreatePayload>
+): Promise<AccountItem> {
+  const resp = await fetch(`${API_BASE}/api/accounts/${accountId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  return parseResponse<AccountItem>(resp);
+}
+
+export async function deleteAccount(accountId: number): Promise<void> {
+  const resp = await fetch(`${API_BASE}/api/accounts/${accountId}`, {
+    method: "DELETE",
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to delete account (${resp.status})`);
+  }
+}
+
+export async function previewAccountsCsv(
+  csvText: string,
+  columnMapping?: Record<string, string>
+): Promise<CsvImportPreviewResponse> {
+  const resp = await fetch(`${API_BASE}/api/accounts/import/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      csv_text: csvText,
+      column_mapping: columnMapping,
+    }),
+  });
+  return parseResponse<CsvImportPreviewResponse>(resp);
+}
+
+export async function commitAccountsCsv(
+  csvText: string,
+  columnMapping?: Record<string, string>,
+  resolutions?: Record<string, CsvImportResolution>
+): Promise<CsvImportCommitResponse> {
+  const resp = await fetch(`${API_BASE}/api/accounts/import/commit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      csv_text: csvText,
+      column_mapping: columnMapping,
+      resolutions: resolutions ?? {},
+    }),
+  });
+  return parseResponse<CsvImportCommitResponse>(resp);
 }

@@ -253,6 +253,15 @@ class ScanCreateRequest(BaseModel):
         max_length=50,
         description="Optional Book of Business (up to 50 company names, auto-batched in chunks of 5 for Apify). Leave empty for Market-Wide pain search.",
     )
+    account_ids: list[int] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Optional durable Book of Business account IDs to research and update source coverage for.",
+    )
+    product_profile_id: Optional[int] = Field(
+        default=None,
+        description="Optional saved Product / Use-Case Profile ID linked to assessments created by this scan.",
+    )
     territory_or_focus: Optional[str] = Field(
         default=None,
         max_length=200,
@@ -586,3 +595,153 @@ class HealthResponse(BaseModel):
     daily_estimated_spend_usd: float = 0.0
     max_daily_spend_usd: float = 25.0
     remaining_daily_spend_usd: float = 25.0
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Persistent Book of Business, CSV Import & Product Profiles
+# ---------------------------------------------------------------------------
+
+AccountMatchStatus = Literal["resolved", "ambiguous", "unverified"]
+CoverageStatus = Literal[
+    "pending", "running", "succeeded", "empty", "failed", "skipped", "unavailable"
+]
+
+
+class KnownTechnology(BaseModel):
+    name: str
+    category: Optional[str] = None
+    source: str = "manual"
+    verified_at: Optional[str] = None
+
+
+class SourceCoverageResponse(BaseModel):
+    source: str
+    status: CoverageStatus = "pending"
+    last_scan_id: Optional[int] = None
+    last_researched_at: Optional[str] = None
+    last_signal_at: Optional[str] = None
+    items_found: int = 0
+    last_error: Optional[str] = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AccountCreateRequest(BaseModel):
+    canonical_name: str = Field(..., min_length=1, max_length=200)
+    original_name: Optional[str] = Field(default=None, max_length=200)
+    crm_id: Optional[str] = Field(default=None, max_length=120)
+    domain: Optional[str] = Field(default=None, max_length=200)
+    source_identifiers: dict[str, str] = Field(default_factory=dict)
+    parent_account_id: Optional[int] = None
+    industry: Optional[str] = Field(default=None, max_length=160)
+    company_size: Optional[str] = Field(default=None, max_length=120)
+    geography: Optional[str] = Field(default=None, max_length=200)
+    business_context: Optional[str] = Field(default=None, max_length=4000)
+    known_technologies: list[KnownTechnology | str] = Field(default_factory=list)
+    owner: Optional[str] = Field(default=None, max_length=160)
+    territory: Optional[str] = Field(default=None, max_length=160)
+    notes: Optional[str] = Field(default=None, max_length=4000)
+    existing_relationships: Optional[str] = Field(default=None, max_length=2000)
+    opportunity_context: Optional[str] = Field(default=None, max_length=2000)
+    match_status: AccountMatchStatus = "resolved"
+    ambiguity_notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class AccountPatchRequest(BaseModel):
+    canonical_name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    original_name: Optional[str] = Field(default=None, max_length=200)
+    crm_id: Optional[str] = Field(default=None, max_length=120)
+    domain: Optional[str] = Field(default=None, max_length=200)
+    source_identifiers: Optional[dict[str, Optional[str]]] = None
+    parent_account_id: Optional[int] = None
+    industry: Optional[str] = Field(default=None, max_length=160)
+    company_size: Optional[str] = Field(default=None, max_length=120)
+    geography: Optional[str] = Field(default=None, max_length=200)
+    business_context: Optional[str] = Field(default=None, max_length=4000)
+    known_technologies: Optional[list[KnownTechnology | str]] = None
+    owner: Optional[str] = Field(default=None, max_length=160)
+    territory: Optional[str] = Field(default=None, max_length=160)
+    notes: Optional[str] = Field(default=None, max_length=4000)
+    existing_relationships: Optional[str] = Field(default=None, max_length=2000)
+    opportunity_context: Optional[str] = Field(default=None, max_length=2000)
+    match_status: Optional[AccountMatchStatus] = None
+    ambiguity_notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class AccountResponse(BaseModel):
+    id: int
+    account_uid: str
+    crm_id: Optional[str] = None
+    original_name: str
+    canonical_name: str
+    domain: Optional[str] = None
+    source_identifiers: dict[str, str] = Field(default_factory=dict)
+    parent_account_id: Optional[int] = None
+    parent_account_name: Optional[str] = None
+    subsidiary_count: int = 0
+    industry: Optional[str] = None
+    company_size: Optional[str] = None
+    geography: Optional[str] = None
+    business_context: Optional[str] = None
+    known_technologies: list[dict[str, Any]] = Field(default_factory=list)
+    owner: Optional[str] = None
+    territory: Optional[str] = None
+    notes: Optional[str] = None
+    existing_relationships: Optional[str] = None
+    opportunity_context: Optional[str] = None
+    match_status: AccountMatchStatus = "resolved"
+    ambiguity_notes: Optional[str] = None
+    coverage: dict[str, SourceCoverageResponse] = Field(default_factory=dict)
+    last_researched_at: Optional[str] = None
+    latest_signal_at: Optional[str] = None
+    signal_count: int = 0
+    evidence_count: int = 0
+    people_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class AccountListResponse(BaseModel):
+    items: list[AccountResponse] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 100
+    offset: int = 0
+    has_more: bool = False
+
+
+class CsvImportPreviewRequest(BaseModel):
+    csv_text: str = Field(..., min_length=1)
+    column_mapping: Optional[dict[str, str]] = None
+
+
+class CsvImportResolution(BaseModel):
+    action: Literal["create_new", "update_existing", "skip"]
+    target_account_id: Optional[int] = None
+
+
+class CsvImportCommitRequest(BaseModel):
+    csv_text: str = Field(..., min_length=1)
+    column_mapping: Optional[dict[str, str]] = None
+    resolutions: dict[str, CsvImportResolution] = Field(default_factory=dict)
+
+
+class ProductProfileCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=160)
+    pitch_or_pain: str = Field(..., min_length=5, max_length=4000)
+    target_problems: list[str] = Field(default_factory=list)
+    target_personas: list[str] = Field(default_factory=list)
+    customer_examples: list[str] = Field(default_factory=list)
+    differentiators: list[str] = Field(default_factory=list)
+    disqualifiers: list[str] = Field(default_factory=list)
+
+
+class ProductProfileResponse(BaseModel):
+    id: int
+    name: str
+    pitch_or_pain: str
+    target_problems: list[str] = Field(default_factory=list)
+    target_personas: list[str] = Field(default_factory=list)
+    customer_examples: list[str] = Field(default_factory=list)
+    differentiators: list[str] = Field(default_factory=list)
+    disqualifiers: list[str] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
