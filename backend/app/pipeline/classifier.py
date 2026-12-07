@@ -588,6 +588,7 @@ async def classify_activities(
     ideal_personas: Optional[list[str]] = None,
     target_accounts: Optional[list[str]] = None,
     territory_or_focus: Optional[str] = None,
+    mock: bool = False,
     allow_mock_fallback: bool = True,
     progress_cb: Optional[ProgressCallback] = None,
 ) -> Tuple[list[dict[str, Any]], int]:
@@ -595,9 +596,20 @@ async def classify_activities(
     Scores filtered multi-source signal items in batches of `CLASSIFIER_BATCH_SIZE` via
     `gemini-3.5-flash-lite` (with exponential backoff & fallback models on 503/429),
     enforcing strict comment-only scoring and anti-cliche outreach sanitization.
+
+    Guarantees:
+    - When `mock=True`, makes ZERO external provider calls even if `GEMINI_API_KEY` is set.
+    - When `allow_mock_fallback=False` (Live Mode), empty or omitted model evaluations
+      NEVER fabricate mock-scored live signals.
     """
     if not items:
         return [], 0
+
+    if mock:
+        return (
+            _deterministic_mock_evaluate(items, account_name, pitch_or_pain, pain_indicators),
+            0,
+        )
 
     settings = get_settings()
     if not settings.has_gemini_key:
@@ -644,11 +656,13 @@ async def classify_activities(
                 ev = by_urn.get(item.urn)
                 if ev:
                     all_scored.append(_postprocess_eval(item, ev))
-                else:
+                elif allow_mock_fallback:
                     fallback = _deterministic_mock_evaluate(
                         [item], account_name, pitch_or_pain, pain_indicators
                     )
                     all_scored.extend(fallback)
+                # In live mode (`allow_mock_fallback=False`), omitted/empty model
+                # evaluations are never fabricated into mock-scored live signals.
         except Exception:
             gemini_calls += 1
             if allow_mock_fallback:

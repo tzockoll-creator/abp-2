@@ -5,6 +5,7 @@ import type {
   ScanDetail,
   ScanSummary,
   SignalItem,
+  SignalPageResponse,
   SignalScope,
   SignalSource,
   SignalStatus,
@@ -54,6 +55,25 @@ export async function fetchScan(scanId: number): Promise<ScanDetail> {
   return parseResponse<ScanDetail>(resp);
 }
 
+export async function retryScan(
+  scanId: number,
+  payload?: { sources?: SignalSource[] }
+): Promise<ScanDetail> {
+  const resp = await fetch(`${API_BASE}/api/scans/${scanId}/retry`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload ?? {}),
+  });
+  return parseResponse<ScanDetail>(resp);
+}
+
+export async function cancelScan(scanId: number): Promise<ScanDetail> {
+  const resp = await fetch(`${API_BASE}/api/scans/${scanId}/cancel`, {
+    method: "POST",
+  });
+  return parseResponse<ScanDetail>(resp);
+}
+
 export interface SignalQueryFilters {
   scanId?: number | null;
   source?: SignalSource | "all";
@@ -62,7 +82,9 @@ export interface SignalQueryFilters {
   status?: SignalStatus | "all";
 }
 
-export async function fetchSignals(filters: SignalQueryFilters): Promise<SignalItem[]> {
+function buildSignalQueryParams(
+  filters: SignalQueryFilters & { limit?: number; offset?: number }
+): URLSearchParams {
   const params = new URLSearchParams();
   if (filters.scanId) {
     params.set("scan_id", String(filters.scanId));
@@ -79,27 +101,37 @@ export async function fetchSignals(filters: SignalQueryFilters): Promise<SignalI
   if (filters.status && filters.status !== "all") {
     params.set("status", filters.status);
   }
-  const resp = await fetch(`${API_BASE}/api/signals?${params.toString()}`);
+  if (typeof filters.limit === "number") {
+    params.set("limit", String(filters.limit));
+  }
+  if (typeof filters.offset === "number") {
+    params.set("offset", String(filters.offset));
+  }
+  return params;
+}
+
+export async function fetchSignals(
+  filters: SignalQueryFilters & { limit?: number; offset?: number; signal?: AbortSignal }
+): Promise<SignalItem[]> {
+  const params = buildSignalQueryParams(filters);
+  const resp = await fetch(`${API_BASE}/api/signals?${params.toString()}`, {
+    signal: filters.signal,
+  });
   return parseResponse<SignalItem[]>(resp);
 }
 
+export async function fetchSignalsPage(
+  filters: SignalQueryFilters & { limit?: number; offset?: number; signal?: AbortSignal }
+): Promise<SignalPageResponse> {
+  const params = buildSignalQueryParams(filters);
+  const resp = await fetch(`${API_BASE}/api/signals/page?${params.toString()}`, {
+    signal: filters.signal,
+  });
+  return parseResponse<SignalPageResponse>(resp);
+}
+
 export function getSignalsCsvUrl(filters: SignalQueryFilters): string {
-  const params = new URLSearchParams();
-  if (filters.scanId) {
-    params.set("scan_id", String(filters.scanId));
-  }
-  if (filters.source && filters.source !== "all") {
-    params.set("source", filters.source);
-  }
-  if (filters.scope && filters.scope !== "all") {
-    params.set("scope", filters.scope);
-  }
-  if (typeof filters.minConfidence === "number") {
-    params.set("min_confidence", filters.minConfidence.toFixed(2));
-  }
-  if (filters.status && filters.status !== "all") {
-    params.set("status", filters.status);
-  }
+  const params = buildSignalQueryParams(filters);
   return `${API_BASE}/api/signals/export.csv?${params.toString()}`;
 }
 

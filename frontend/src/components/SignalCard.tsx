@@ -19,6 +19,7 @@ import {
   Landmark,
   Video,
   Code2,
+  Send,
 } from "lucide-react";
 import type {
   AuthorRoleFit,
@@ -264,9 +265,24 @@ export function SignalCard({ signal, onStatusUpdate, compact = false }: SignalCa
                 {signal.contact_location}
               </span>
             )}
+            {signal.status !== "new" && (
+              <span
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium capitalize ${
+                  signal.status === "actioned"
+                    ? "border-cyan-500/30 bg-cyan-500/15 text-cyan-300"
+                    : signal.status === "reviewed"
+                    ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                    : signal.status === "queued"
+                    ? "border-indigo-500/30 bg-indigo-500/15 text-indigo-300"
+                    : "border-rose-500/30 bg-rose-950/50 text-rose-300"
+                }`}
+              >
+                {signal.status}
+              </span>
+            )}
             {signal.dismiss_reason && (
               <span className="rounded border border-rose-500/30 bg-rose-950/50 px-2 py-0.5 text-[11px] font-medium text-rose-300">
-                Dismissed: {signal.dismiss_reason}
+                Reason: {signal.dismiss_reason}
               </span>
             )}
           </div>
@@ -455,6 +471,18 @@ export function SignalCard({ signal, onStatusUpdate, compact = false }: SignalCa
             >
               <CheckCheck className="h-3.5 w-3.5" />
               Reviewed
+            </button>
+          )}
+
+          {signal.status !== "actioned" && (
+            <button
+              type="button"
+              disabled={updating}
+              onClick={() => void handleStatusClick("actioned")}
+              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-40 transition-colors"
+            >
+              <Send className="h-3.5 w-3.5" />
+              Actioned
             </button>
           )}
 

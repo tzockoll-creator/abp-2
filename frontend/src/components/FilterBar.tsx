@@ -11,17 +11,19 @@ interface FilterBarProps {
   onViewModeChange: (mode: "account" | "flat") => void;
   minConfidence: number;
   onMinConfidenceChange: (value: number) => void;
-  selectedStatus: SignalStatus;
-  onStatusChange: (status: SignalStatus) => void;
-  statusCounts: Record<SignalStatus, number>;
+  selectedStatus: SignalStatus | "all";
+  onStatusChange: (status: SignalStatus | "all") => void;
+  statusCounts: Record<string, number>;
   sourceCounts: Record<string, number>;
   csvExportUrl: string;
 }
 
-const STATUS_TABS: { key: SignalStatus; label: string }[] = [
+const STATUS_TABS: { key: SignalStatus | "all"; label: string }[] = [
+  { key: "all", label: "All" },
   { key: "new", label: "New" },
   { key: "queued", label: "Queued" },
   { key: "reviewed", label: "Reviewed" },
+  { key: "actioned", label: "Actioned" },
   { key: "dismissed", label: "Dismissed" },
 ];
 
@@ -55,7 +57,7 @@ export function FilterBar({
     <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4 shadow-lg">
       <div className="flex flex-wrap items-center justify-between gap-3">
         {/* Status Tabs */}
-        <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
           {STATUS_TABS.map((tab) => {
             const active = selectedStatus === tab.key;
             const count = statusCounts[tab.key] ?? 0;

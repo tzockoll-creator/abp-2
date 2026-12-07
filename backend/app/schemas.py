@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
 ScanMode = Literal["mock", "live"]
-ScanStatus = Literal["queued", "running", "completed", "failed"]
+ScanStatus = Literal[
+    "queued", "running", "completed", "partial", "interrupted", "cancelled", "failed"
+]
+SourceOutcomeStatus = Literal["succeeded", "empty", "skipped", "failed"]
 SignalSource = Literal["linkedin", "jobs", "news_blogs", "sec_edgar", "talks", "github"]
 SignalScope = Literal["person", "account"]
 ActivityType = Literal[
@@ -391,6 +396,52 @@ class ScanCreateRequest(BaseModel):
             return f"Market-Wide · {self.territory_or_focus}"
         return "Market-Wide"
 
+    def normalized_request_payload(self, scoring_version: str = "v2") -> dict[str, Any]:
+        """Returns the complete canonical scan request persisted for reproducibility and retry."""
+        normalized_orgs = {
+            k.strip().lower(): v.strip().lower()
+            for k, v in sorted((self.github_orgs or {}).items())
+            if k and k.strip() and v and v.strip()
+        }
+        return {
+            "mode": "mock" if self.mock else "live",
+            "pitch_or_pain": re.sub(r"\s+", " ", self.pitch_or_pain.strip()),
+            "account_name": self.account_name,
+            "account_domain": self.account_domain,
+            "target_accounts": self.resolved_target_accounts(),
+            "territory_or_focus": self.territory_or_focus,
+            "sources": list(self.sources),
+            "github_orgs": normalized_orgs,
+            "max_posts_per_query": self.max_posts_per_query,
+            "include_comments": self.include_comments,
+            "enrich_winners": self.enrich_winners,
+            "max_age_days": self.max_age_days,
+            "scoring_version": scoring_version,
+        }
+
+    def compute_fingerprint(self, scoring_version: str = "v2") -> str:
+        """
+        Deterministic SHA-256 fingerprint covering every behavior-changing option
+        so cache reuse never silently serves incompatible results.
+        """
+        payload = self.normalized_request_payload(scoring_version=scoring_version)
+        canonical = {
+            "mode": payload["mode"],
+            "pitch_or_pain": payload["pitch_or_pain"],
+            "account_domain": (payload["account_domain"] or "").lower(),
+            "target_accounts": sorted(a.lower() for a in payload["target_accounts"]),
+            "territory_or_focus": (payload["territory_or_focus"] or "").lower(),
+            "sources": sorted(payload["sources"]),
+            "github_orgs": payload["github_orgs"],
+            "max_posts_per_query": int(payload["max_posts_per_query"]),
+            "include_comments": bool(payload["include_comments"]),
+            "enrich_winners": bool(payload["enrich_winners"]),
+            "max_age_days": int(payload["max_age_days"]),
+            "scoring_version": str(payload["scoring_version"]),
+        }
+        encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
 
 class ContactResponse(BaseModel):
     id: int
@@ -438,6 +489,7 @@ class SignalResponse(BaseModel):
     linkedin_note: str = ""
     agent_notes: Optional[str] = None
     dismiss_reason: Optional[str] = None
+    scoring_version: str = "v2"
     status: SignalStatus
     created_at: str
 
@@ -460,6 +512,18 @@ class ScanSummaryResponse(BaseModel):
     step_detail: Optional[str] = None
     stats: dict[str, Any] = Field(default_factory=dict)
     error_message: Optional[str] = None
+    request_payload: dict[str, Any] = Field(default_factory=dict)
+    request_fingerprint: Optional[str] = None
+    scoring_version: str = "v2"
+    started_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    heartbeat_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    cancel_requested: bool = False
+    retry_count: int = 0
+    max_retries: int = 3
+    provider_runs: dict[str, Any] = Field(default_factory=dict)
+    cost_estimate_usd: float = 0.0
     created_at: str
     reused_existing: bool = False
 
@@ -467,6 +531,27 @@ class ScanSummaryResponse(BaseModel):
 class ScanDetailResponse(ScanSummaryResponse):
     contacts: list[ContactResponse] = Field(default_factory=list)
     top_signals: list[SignalResponse] = Field(default_factory=list)
+
+
+class ScanRetryRequest(BaseModel):
+    sources: Optional[list[SignalSource]] = Field(
+        default=None,
+        description="Specific sources to retry. When omitted, automatically retries all failed, skipped, or incomplete sources on the scan.",
+    )
+    max_posts_per_query: Optional[int] = Field(default=None, ge=5, le=50)
+    max_age_days: Optional[int] = Field(default=None, ge=1, le=365)
+    include_comments: Optional[bool] = Field(default=None)
+    github_orgs: Optional[dict[str, str]] = Field(default=None)
+
+
+class SignalPageResponse(BaseModel):
+    items: list[SignalResponse] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 50
+    offset: int = 0
+    has_more: bool = False
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    source_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class SignalPatchRequest(BaseModel):
@@ -497,3 +582,7 @@ class HealthResponse(BaseModel):
     live_scans_today: int
     max_daily_live_scans: int
     remaining_live_scans_today: int
+    interrupted_scans_count: int = 0
+    daily_estimated_spend_usd: float = 0.0
+    max_daily_spend_usd: float = 25.0
+    remaining_daily_spend_usd: float = 25.0

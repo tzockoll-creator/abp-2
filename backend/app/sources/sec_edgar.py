@@ -14,6 +14,7 @@ import httpx
 
 from app.config import (
     DEFAULT_MAX_AGE_DAYS,
+    MAX_TARGET_ACCOUNTS,
     REPO_ROOT,
     SAMPLE_FIXTURE_PATH,
     SEC_ARCHIVES_BASE_URL,
@@ -200,7 +201,7 @@ async def collect_sec_and_earnings_signals(
         items = load_mock_sec_signals(target_accounts)
         return items, {"sec_requests": 0, "serper_requests": 0}
 
-    accounts = [a.strip() for a in target_accounts if a and a.strip()][:20]
+    accounts = [a.strip() for a in target_accounts if a and a.strip()][:MAX_TARGET_ACCOUNTS]
     if not accounts:
         return [], {"sec_requests": 0, "serper_requests": 0, "skipped": "No target accounts for SEC/Earnings"}
 

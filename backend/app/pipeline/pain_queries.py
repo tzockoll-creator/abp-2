@@ -324,16 +324,19 @@ async def generate_pain_query_plan(
     *,
     target_accounts: Optional[list[str]] = None,
     territory_or_focus: Optional[str] = None,
+    mock: bool = False,
     allow_fallback: bool = True,
     progress_cb: Optional[ProgressCallback] = None,
 ) -> Tuple[PainQueryPlan, int]:
     """
     Returns (PainQueryPlan, gemini_requests_made).
-    Uses gemini-3.5-flash-lite (with automatic retry & fallback models on 503/429)
-    when GEMINI_API_KEY is configured; falls back to deterministic domain queries
-    in Mock Mode when unset.
+    In Mock Mode (`mock=True`), makes ZERO external provider calls even when
+    `GEMINI_API_KEY` is configured.
     """
     accounts = target_accounts or []
+    if mock:
+        return _fallback_pain_plan(pitch_or_pain, accounts, territory_or_focus), 0
+
     settings = get_settings()
     if not settings.has_gemini_key:
         if allow_fallback:

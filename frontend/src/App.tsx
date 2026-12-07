@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Radar, RefreshCw, Inbox } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Radar, RefreshCw, Inbox, ChevronLeft, ChevronRight } from "lucide-react";
 import {
+  cancelScan,
   createScan,
   fetchHealth,
   fetchScan,
   fetchScans,
-  fetchSignals,
+  fetchSignalsPage,
   getSignalsCsvUrl,
   patchSignal,
+  retryScan,
 } from "./api";
 import type {
   DismissReason,
@@ -26,38 +28,93 @@ import { FilterBar } from "./components/FilterBar";
 import { SignalCard } from "./components/SignalCard";
 import { AccountSignalGroup } from "./components/AccountSignalGroup";
 
+const PAGE_SIZE = 50;
+
+const EMPTY_STATUS_COUNTS: Record<string, number> = {
+  all: 0,
+  new: 0,
+  queued: 0,
+  reviewed: 0,
+  actioned: 0,
+  dismissed: 0,
+};
+
 export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [scans, setScans] = useState<ScanSummary[]>([]);
   const [activeScan, setActiveScan] = useState<ScanDetail | null>(null);
 
-  // Signal Feed filters
+  // Signal Feed filters (server-side)
   const [filterScanId, setFilterScanId] = useState<number | null>(null);
   const [selectedSource, setSelectedSource] = useState<SignalSource | "all">("all");
   const [viewMode, setViewMode] = useState<"account" | "flat">("account");
   const [minConfidence, setMinConfidence] = useState<number>(0.75);
-  const [selectedStatus, setSelectedStatus] = useState<SignalStatus>("new");
+  const [selectedStatus, setSelectedStatus] = useState<SignalStatus | "all">("new");
+  const [offset, setOffset] = useState<number>(0);
 
-  const [allMatchingSignals, setAllMatchingSignals] = useState<SignalItem[]>([]);
+  // Paginated server results + accurate SQL counts
+  const [signals, setSignals] = useState<SignalItem[]>([]);
+  const [totalSignals, setTotalSignals] = useState<number>(0);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [statusCounts, setStatusCounts] = useState<Record<string, number>>(EMPTY_STATUS_COUNTS);
+  const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
+
   const [isLoadingSignals, setIsLoadingSignals] = useState(false);
   const [isSubmittingScan, setIsSubmittingScan] = useState(false);
+  const [isRetryingScan, setIsRetryingScan] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
+  // Race-condition protection: AbortController + monotonic request sequence
+  const signalsAbortRef = useRef<AbortController | null>(null);
+  const signalsRequestSeqRef = useRef<number>(0);
+
   const loadSignals = useCallback(async () => {
+    signalsAbortRef.current?.abort();
+    const controller = new AbortController();
+    signalsAbortRef.current = controller;
+    const reqSeq = ++signalsRequestSeqRef.current;
+
     setIsLoadingSignals(true);
     try {
-      const items = await fetchSignals({
+      const page = await fetchSignalsPage({
         scanId: filterScanId,
+        source: selectedSource,
         minConfidence,
-        status: "all",
+        status: selectedStatus,
+        limit: PAGE_SIZE,
+        offset,
+        signal: controller.signal,
       });
-      setAllMatchingSignals(items);
+      if (reqSeq !== signalsRequestSeqRef.current) return;
+
+      // If offset overshot total (e.g. after dismissing last item on page 2), snap back cleanly
+      if (page.items.length === 0 && page.total > 0 && offset > 0) {
+        const lastValidOffset = Math.max(0, Math.floor((page.total - 1) / PAGE_SIZE) * PAGE_SIZE);
+        setOffset(lastValidOffset);
+        return;
+      }
+
+      setSignals(page.items);
+      setTotalSignals(page.total);
+      setHasMore(page.has_more);
+      setStatusCounts(page.status_counts);
+      setSourceCounts(page.source_counts);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (reqSeq !== signalsRequestSeqRef.current) return;
       setBannerError(err instanceof Error ? err.message : "Failed to load signals");
     } finally {
-      setIsLoadingSignals(false);
+      if (reqSeq === signalsRequestSeqRef.current) {
+        setIsLoadingSignals(false);
+      }
     }
-  }, [filterScanId, minConfidence]);
+  }, [filterScanId, selectedSource, minConfidence, selectedStatus, offset]);
+
+  useEffect(() => {
+    return () => {
+      signalsAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadInitialState = useCallback(async () => {
     try {
@@ -95,7 +152,13 @@ export default function App() {
         const updated = await fetchScan(activeScan.id);
         setActiveScan(updated);
         setScans((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-        if (updated.status === "completed" || updated.status === "failed") {
+        if (
+          updated.status === "completed" ||
+          updated.status === "partial" ||
+          updated.status === "interrupted" ||
+          updated.status === "cancelled" ||
+          updated.status === "failed"
+        ) {
           const [freshHealth, freshScans] = await Promise.all([fetchHealth(), fetchScans()]);
           setHealth(freshHealth);
           setScans(freshScans);
@@ -109,18 +172,39 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeScan, loadSignals]);
 
+  const handleScanFilterChange = (scanId: number | null) => {
+    setOffset(0);
+    setFilterScanId(scanId);
+  };
+
+  const handleSourceChange = (source: SignalSource | "all") => {
+    setOffset(0);
+    setSelectedSource(source);
+  };
+
+  const handleMinConfidenceChange = (value: number) => {
+    setOffset(0);
+    setMinConfidence(value);
+  };
+
+  const handleStatusFilterChange = (status: SignalStatus | "all") => {
+    setOffset(0);
+    setSelectedStatus(status);
+  };
+
   const handleStartScan = async (payload: ScanCreatePayload) => {
     setBannerError(null);
     setIsSubmittingScan(true);
     try {
       const created = await createScan(payload);
       setActiveScan(created);
+      setOffset(0);
       setFilterScanId(created.id);
       setSelectedSource("all");
       setSelectedStatus("new");
       const updatedScans = await fetchScans();
       setScans(updatedScans);
-      if (created.status === "completed") {
+      if (created.status === "completed" || created.status === "partial") {
         await loadSignals();
       }
     } catch (err) {
@@ -130,10 +214,39 @@ export default function App() {
     }
   };
 
+  const handleRetryScan = async (scanId: number, sources?: SignalSource[]) => {
+    setBannerError(null);
+    setIsRetryingScan(true);
+    try {
+      const updated = await retryScan(scanId, sources ? { sources } : undefined);
+      setActiveScan(updated);
+      setScans((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      if (updated.status === "completed" || updated.status === "partial") {
+        await loadSignals();
+      }
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Failed to retry scan sources");
+    } finally {
+      setIsRetryingScan(false);
+    }
+  };
+
+  const handleCancelScan = async (scanId: number) => {
+    setBannerError(null);
+    try {
+      const updated = await cancelScan(scanId);
+      setActiveScan(updated);
+      setScans((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Failed to cancel scan");
+    }
+  };
+
   const handleSelectScan = async (scanId: number) => {
     try {
       const detail = await fetchScan(scanId);
       setActiveScan(detail);
+      setOffset(0);
       setFilterScanId(scanId);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : "Failed to load scan details");
@@ -153,52 +266,16 @@ export default function App() {
       if (dismissReason !== undefined) {
         patchPayload.dismiss_reason = dismissReason;
       }
-      const updated = await patchSignal(signalId, patchPayload);
-      setAllMatchingSignals((prev) => prev.map((s) => (s.id === signalId ? updated : s)));
+      await patchSignal(signalId, patchPayload);
+      await loadSignals();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : "Failed to update signal");
     }
   };
 
-  const sourceFilteredSignals = useMemo(
-    () =>
-      selectedSource === "all"
-        ? allMatchingSignals
-        : allMatchingSignals.filter((s) => s.source === selectedSource),
-    [allMatchingSignals, selectedSource]
-  );
-
-  const statusCounts = useMemo(() => {
-    const counts: Record<SignalStatus, number> = {
-      new: 0,
-      queued: 0,
-      reviewed: 0,
-      actioned: 0,
-      dismissed: 0,
-    };
-    for (const sig of sourceFilteredSignals) {
-      counts[sig.status] = (counts[sig.status] ?? 0) + 1;
-    }
-    return counts;
-  }, [sourceFilteredSignals]);
-
-  const sourceCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const sig of allMatchingSignals) {
-      if (sig.status !== selectedStatus) continue;
-      counts[sig.source] = (counts[sig.source] ?? 0) + 1;
-    }
-    return counts;
-  }, [allMatchingSignals, selectedStatus]);
-
-  const visibleSignals = useMemo(
-    () => sourceFilteredSignals.filter((s) => s.status === selectedStatus),
-    [sourceFilteredSignals, selectedStatus]
-  );
-
   const accountGroups = useMemo(() => {
     const groups = new Map<string, { label: string; maxConf: number; signals: SignalItem[] }>();
-    for (const sig of visibleSignals) {
+    for (const sig of signals) {
       const label = (sig.contact_company || sig.account_name || "Other Account").trim();
       const key = label.toLowerCase();
       let grp = groups.get(key);
@@ -210,7 +287,7 @@ export default function App() {
       if (sig.confidence > grp.maxConf) grp.maxConf = sig.confidence;
     }
     return Array.from(groups.values()).sort((a, b) => b.maxConf - a.maxConf);
-  }, [visibleSignals]);
+  }, [signals]);
 
   const csvUrl = useMemo(
     () =>
@@ -222,6 +299,11 @@ export default function App() {
       }),
     [filterScanId, selectedSource, minConfidence, selectedStatus]
   );
+
+  const rangeStart = totalSignals === 0 ? 0 : offset + 1;
+  const rangeEnd = offset + signals.length;
+  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  const totalPages = Math.max(1, Math.ceil(totalSignals / PAGE_SIZE));
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -258,6 +340,17 @@ export default function App() {
 
       {/* Main 2-Column Layout */}
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        {health && (health.interrupted_scans_count ?? 0) > 0 && (
+          <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200">
+            <span>
+              {health.interrupted_scans_count} scan
+              {health.interrupted_scans_count === 1 ? "" : "s"} interrupted by an earlier restart.
+              Select an interrupted scan in Pipeline Progress to recover without duplicating completed
+              provider runs.
+            </span>
+          </div>
+        )}
+
         {bannerError && (
           <div className="mb-5 flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs text-rose-200">
             <span>{bannerError}</span>
@@ -283,6 +376,9 @@ export default function App() {
               activeScan={activeScan}
               recentScans={scans}
               onSelectScan={(id) => void handleSelectScan(id)}
+              onRetryScan={handleRetryScan}
+              onCancelScan={handleCancelScan}
+              isRetrying={isRetryingScan}
             />
             <DiscoveryDrawer scan={activeScan} />
           </aside>
@@ -292,21 +388,62 @@ export default function App() {
             <FilterBar
               scans={scans}
               selectedScanId={filterScanId}
-              onScanChange={(id) => setFilterScanId(id)}
+              onScanChange={handleScanFilterChange}
               selectedSource={selectedSource}
-              onSourceChange={setSelectedSource}
+              onSourceChange={handleSourceChange}
               viewMode={viewMode}
               onViewModeChange={setViewMode}
               minConfidence={minConfidence}
-              onMinConfidenceChange={setMinConfidence}
+              onMinConfidenceChange={handleMinConfidenceChange}
               selectedStatus={selectedStatus}
-              onStatusChange={setSelectedStatus}
+              onStatusChange={handleStatusFilterChange}
               statusCounts={statusCounts}
               sourceCounts={sourceCounts}
               csvExportUrl={csvUrl}
             />
 
-            {visibleSignals.length === 0 ? (
+            {/* Pagination / Result Count Bar */}
+            {totalSignals > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3.5 py-2 text-xs text-slate-400">
+                <span>
+                  Showing{" "}
+                  <span className="font-mono font-semibold text-slate-200">
+                    {rangeStart}–{rangeEnd}
+                  </span>{" "}
+                  of{" "}
+                  <span className="font-mono font-semibold text-emerald-300">{totalSignals}</span>{" "}
+                  matching signal{totalSignals === 1 ? "" : "s"}
+                </span>
+
+                {totalPages > 1 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={offset === 0 || isLoadingSignals}
+                      onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Prev
+                    </button>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      Page {currentPage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!hasMore || isLoadingSignals}
+                      onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {signals.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-16 text-center">
                 <Inbox className="mb-3 h-9 w-9 text-slate-600" />
                 <h3 className="text-sm font-semibold text-slate-300">
@@ -331,13 +468,48 @@ export default function App() {
               </div>
             ) : (
               <div className="space-y-4">
-                {visibleSignals.map((sig) => (
+                {signals.map((sig) => (
                   <SignalCard
                     key={sig.id}
                     signal={sig}
                     onStatusUpdate={handleStatusUpdate}
                   />
                 ))}
+              </div>
+            )}
+
+            {/* Bottom Pagination Controls for long pages */}
+            {totalPages > 1 && signals.length > 0 && (
+              <div className="flex items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/60 px-3.5 py-2 text-xs text-slate-400">
+                <span className="font-mono text-[11px]">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={offset === 0 || isLoadingSignals}
+                    onClick={() => {
+                      setOffset((prev) => Math.max(0, prev - PAGE_SIZE));
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasMore || isLoadingSignals}
+                    onClick={() => {
+                      setOffset((prev) => prev + PAGE_SIZE);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
           </section>

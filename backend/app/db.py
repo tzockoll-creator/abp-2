@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
-from app.config import get_settings
+from app.config import DEFAULT_MAX_RETRIES_PER_SCAN, SCORING_VERSION, get_settings
+
+TERMINAL_SCAN_STATUSES = {"completed", "partial", "failed", "cancelled", "interrupted"}
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS scans (
@@ -24,11 +28,23 @@ CREATE TABLE IF NOT EXISTS scans (
     pain_indicators_json TEXT NOT NULL DEFAULT '[]',
     enrich_winners INTEGER NOT NULL DEFAULT 0,
     mode TEXT NOT NULL CHECK (mode IN ('mock', 'live')),
-    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'partial', 'interrupted', 'cancelled', 'failed')),
     current_step TEXT NOT NULL DEFAULT 'queued',
     step_detail TEXT,
     stats_json TEXT NOT NULL DEFAULT '{}',
     error_message TEXT,
+    request_payload_json TEXT NOT NULL DEFAULT '{}',
+    request_fingerprint TEXT,
+    scoring_version TEXT NOT NULL DEFAULT 'v2',
+    started_at TEXT,
+    updated_at TEXT,
+    heartbeat_at TEXT,
+    completed_at TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    provider_runs_json TEXT NOT NULL DEFAULT '{}',
+    cost_estimate_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL
 );
 
@@ -80,6 +96,8 @@ CREATE TABLE IF NOT EXISTS signals (
     persona_rationale TEXT NOT NULL DEFAULT '',
     agent_notes TEXT,
     dismiss_reason TEXT,
+    pitch_fingerprint TEXT,
+    scoring_version TEXT NOT NULL DEFAULT 'v2',
     status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'queued', 'reviewed', 'actioned', 'dismissed')),
     created_at TEXT NOT NULL
 );
@@ -98,6 +116,18 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("enabled_sources_json", "TEXT NOT NULL DEFAULT '[\"linkedin\"]'"),
         ("search_queries_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("enrich_winners", "INTEGER NOT NULL DEFAULT 0"),
+        ("request_payload_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("request_fingerprint", "TEXT"),
+        ("scoring_version", "TEXT NOT NULL DEFAULT 'v2'"),
+        ("started_at", "TEXT"),
+        ("updated_at", "TEXT"),
+        ("heartbeat_at", "TEXT"),
+        ("completed_at", "TEXT"),
+        ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
+        ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("max_retries", "INTEGER NOT NULL DEFAULT 3"),
+        ("provider_runs_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("cost_estimate_usd", "REAL NOT NULL DEFAULT 0.0"),
     ],
     "contacts": [
         ("company", "TEXT"),
@@ -118,8 +148,16 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("inferred_company", "TEXT"),
         ("persona_rationale", "TEXT NOT NULL DEFAULT ''"),
         ("dismiss_reason", "TEXT"),
+        ("pitch_fingerprint", "TEXT"),
+        ("scoring_version", "TEXT NOT NULL DEFAULT 'v2'"),
     ],
 }
+
+
+def compute_pitch_fingerprint(pitch_or_pain: str) -> str:
+    """Stable SHA-256 hash of a normalized pitch/use-case string for assessment deduplication."""
+    norm = re.sub(r"\s+", " ", (pitch_or_pain or "").strip().lower())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
 def utc_now_iso() -> str:
@@ -218,11 +256,115 @@ def _migrate_activities_table_if_needed(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys=ON;")
 
 
+def _migrate_scans_status_check_if_needed(conn: sqlite3.Connection) -> None:
+    """
+    Rebuilds `scans` if its CHECK constraint does not yet include `'partial'`,
+    `'interrupted'`, and `'cancelled'`, preserving all existing rows and IDs.
+    """
+    sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='scans'"
+    ).fetchone()
+    create_sql = str(sql_row["sql"] or "") if sql_row else ""
+    if (
+        not create_sql
+        or ("'partial'" in create_sql and "'interrupted'" in create_sql and "'cancelled'" in create_sql)
+    ):
+        return
+
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE scans_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_name TEXT NOT NULL,
+                account_domain TEXT,
+                target_accounts_json TEXT NOT NULL DEFAULT '[]',
+                territory_or_focus TEXT,
+                enabled_sources_json TEXT NOT NULL DEFAULT '["linkedin"]',
+                pitch_or_pain TEXT NOT NULL,
+                search_queries_json TEXT NOT NULL DEFAULT '[]',
+                target_titles_json TEXT NOT NULL DEFAULT '[]',
+                pain_indicators_json TEXT NOT NULL DEFAULT '[]',
+                enrich_winners INTEGER NOT NULL DEFAULT 0,
+                mode TEXT NOT NULL CHECK (mode IN ('mock', 'live')),
+                status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'partial', 'interrupted', 'cancelled', 'failed')),
+                current_step TEXT NOT NULL DEFAULT 'queued',
+                step_detail TEXT,
+                stats_json TEXT NOT NULL DEFAULT '{}',
+                error_message TEXT,
+                request_payload_json TEXT NOT NULL DEFAULT '{}',
+                request_fingerprint TEXT,
+                scoring_version TEXT NOT NULL DEFAULT 'v2',
+                started_at TEXT,
+                updated_at TEXT,
+                heartbeat_at TEXT,
+                completed_at TEXT,
+                cancel_requested INTEGER NOT NULL DEFAULT 0,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 3,
+                provider_runs_json TEXT NOT NULL DEFAULT '{}',
+                cost_estimate_usd REAL NOT NULL DEFAULT 0.0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO scans_new (
+                id, account_name, account_domain, target_accounts_json, territory_or_focus,
+                enabled_sources_json, pitch_or_pain, search_queries_json, target_titles_json,
+                pain_indicators_json, enrich_winners, mode, status, current_step, step_detail,
+                stats_json, error_message, request_payload_json, request_fingerprint,
+                scoring_version, started_at, updated_at, heartbeat_at, completed_at,
+                cancel_requested, retry_count, max_retries, provider_runs_json,
+                cost_estimate_usd, created_at
+            )
+            SELECT
+                id, account_name, account_domain,
+                COALESCE(target_accounts_json, '[]'),
+                territory_or_focus,
+                COALESCE(enabled_sources_json, '["linkedin"]'),
+                pitch_or_pain,
+                COALESCE(search_queries_json, '[]'),
+                COALESCE(target_titles_json, '[]'),
+                COALESCE(pain_indicators_json, '[]'),
+                COALESCE(enrich_winners, 0),
+                mode, status, current_step, step_detail,
+                COALESCE(stats_json, '{}'),
+                error_message,
+                COALESCE(request_payload_json, '{}'),
+                request_fingerprint,
+                COALESCE(scoring_version, 'v2'),
+                started_at, updated_at, heartbeat_at, completed_at,
+                COALESCE(cancel_requested, 0),
+                COALESCE(retry_count, 0),
+                COALESCE(max_retries, 3),
+                COALESCE(provider_runs_json, '{}'),
+                COALESCE(cost_estimate_usd, 0.0),
+                created_at
+            FROM scans
+            """
+        )
+        conn.execute("DROP TABLE scans")
+        conn.execute("ALTER TABLE scans_new RENAME TO scans")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_created_at ON scans(created_at DESC)")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+
 def init_db() -> None:
     with get_db() as conn:
         conn.executescript(SCHEMA_SQL)
         _ensure_columns(conn)
+        _migrate_scans_status_check_if_needed(conn)
         _migrate_activities_table_if_needed(conn)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scans_fingerprint ON scans(request_fingerprint, created_at DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_signals_pitch_version ON signals(activity_urn, pitch_fingerprint, scoring_version)"
+        )
 
 
 def _safe_json_loads(raw: Optional[str], fallback: Any) -> Any:
@@ -266,6 +408,26 @@ def _row_to_scan_dict(row: sqlite3.Row) -> dict[str, Any]:
         "step_detail": row["step_detail"],
         "stats": _safe_json_loads(row["stats_json"], {}),
         "error_message": row["error_message"],
+        "request_payload": (
+            _safe_json_loads(row["request_payload_json"], {})
+            if "request_payload_json" in keys
+            else {}
+        ),
+        "request_fingerprint": row["request_fingerprint"] if "request_fingerprint" in keys else None,
+        "scoring_version": (row["scoring_version"] or SCORING_VERSION) if "scoring_version" in keys else SCORING_VERSION,
+        "started_at": row["started_at"] if "started_at" in keys else None,
+        "updated_at": row["updated_at"] if "updated_at" in keys else None,
+        "heartbeat_at": row["heartbeat_at"] if "heartbeat_at" in keys else None,
+        "completed_at": row["completed_at"] if "completed_at" in keys else None,
+        "cancel_requested": bool(row["cancel_requested"]) if "cancel_requested" in keys else False,
+        "retry_count": int(row["retry_count"] or 0) if "retry_count" in keys else 0,
+        "max_retries": int(row["max_retries"] or DEFAULT_MAX_RETRIES_PER_SCAN) if "max_retries" in keys else DEFAULT_MAX_RETRIES_PER_SCAN,
+        "provider_runs": (
+            _safe_json_loads(row["provider_runs_json"], {})
+            if "provider_runs_json" in keys
+            else {}
+        ),
+        "cost_estimate_usd": float(row["cost_estimate_usd"] or 0.0) if "cost_estimate_usd" in keys else 0.0,
         "created_at": row["created_at"],
         "reused_existing": False,
     }
@@ -281,9 +443,14 @@ def create_scan(
     territory_or_focus: Optional[str] = None,
     enabled_sources: Optional[list[str]] = None,
     enrich_winners: bool = False,
+    request_payload: Optional[dict[str, Any]] = None,
+    request_fingerprint: Optional[str] = None,
+    scoring_version: str = SCORING_VERSION,
+    max_retries: Optional[int] = None,
 ) -> int:
     now = utc_now_iso()
     sources = enabled_sources or ["linkedin"]
+    resolved_max_retries = max_retries if max_retries is not None else get_settings().max_retries_per_scan
     initial_stats = {
         "search_queries_run": 0,
         "posts_scraped": 0,
@@ -305,8 +472,12 @@ def create_scan(
         "sec_requests": 0,
         "github_requests": 0,
         "gemini_requests": 0,
+        "retry_attempts": 0,
+        "estimated_cost_usd": 0.0,
         "source_counts": {},
         "source_errors": {},
+        "source_warnings": {},
+        "source_results": {},
     }
     with get_db() as conn:
         cur = conn.execute(
@@ -315,8 +486,11 @@ def create_scan(
                 account_name, account_domain, target_accounts_json, territory_or_focus,
                 enabled_sources_json, pitch_or_pain, search_queries_json,
                 target_titles_json, pain_indicators_json,
-                enrich_winners, mode, status, current_step, step_detail, stats_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?, 'queued', 'queued', 'Waiting to start', ?, ?)
+                enrich_winners, mode, status, current_step, step_detail, stats_json,
+                request_payload_json, request_fingerprint, scoring_version,
+                updated_at, heartbeat_at, max_retries, provider_runs_json, cost_estimate_usd,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', '[]', ?, ?, 'queued', 'queued', 'Waiting to start', ?, ?, ?, ?, ?, ?, ?, '{}', 0.0, ?)
             """,
             (
                 account_name,
@@ -328,6 +502,12 @@ def create_scan(
                 1 if enrich_winners else 0,
                 mode,
                 json.dumps(initial_stats),
+                json.dumps(request_payload or {}),
+                request_fingerprint,
+                scoring_version,
+                now,
+                now,
+                resolved_max_retries,
                 now,
             ),
         )
@@ -343,8 +523,30 @@ def find_recent_matching_scan(
     target_accounts: Optional[list[str]] = None,
     territory_or_focus: Optional[str] = None,
     enabled_sources: Optional[list[str]] = None,
+    request_fingerprint: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=within_hours)).isoformat()
+    if request_fingerprint:
+        with get_db() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM scans
+                WHERE request_fingerprint = ?
+                  AND status IN ('queued', 'running', 'completed')
+                  AND created_at >= ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (request_fingerprint, cutoff),
+            ).fetchone()
+        if row:
+            detail = get_scan(int(row["id"]))
+            if detail:
+                detail["reused_existing"] = True
+            return detail
+        return None
+
+    # Legacy fallback when called without a request_fingerprint
     normalized_targets = sorted(a.strip().lower() for a in (target_accounts or []) if a and a.strip())
     norm_territory = (territory_or_focus or "").strip().lower()
     norm_sources = sorted(enabled_sources or ["linkedin"])
@@ -400,6 +602,157 @@ def count_live_scans_today() -> int:
         return int(row["cnt"]) if row else 0
 
 
+def sum_live_spend_today_usd() -> float:
+    start_of_day = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).isoformat()
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(cost_estimate_usd), 0.0) AS total_usd
+            FROM scans
+            WHERE mode = 'live' AND created_at >= ?
+            """,
+            (start_of_day,),
+        ).fetchone()
+        return round(float(row["total_usd"] or 0.0), 4) if row else 0.0
+
+
+def mark_interrupted_scans_on_startup() -> list[int]:
+    """
+    Detects any scans left in 'queued' or 'running' from an abrupt restart/crash
+    and transitions them to explicit 'interrupted' state so they can be safely recovered.
+    """
+    now = utc_now_iso()
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id FROM scans WHERE status IN ('queued', 'running')"
+        ).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(
+                f"""
+                UPDATE scans
+                SET status = 'interrupted',
+                    step_detail = 'Interrupted by application restart — recoverable via retry',
+                    error_message = COALESCE(
+                        error_message,
+                        'Application restarted while scan was in progress. Retry to resume without duplicating completed provider jobs.'
+                    ),
+                    updated_at = ?,
+                    completed_at = ?
+                WHERE id IN ({placeholders})
+                """,
+                [now, now, *ids],
+            )
+    return ids
+
+
+def count_interrupted_scans() -> int:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM scans WHERE status = 'interrupted'"
+        ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+
+def record_provider_run(scan_id: int, run_key: str, run_info: dict[str, Any]) -> None:
+    """Persists a provider job/run identifier onto `scans.provider_runs_json` and refreshes heartbeat."""
+    now = utc_now_iso()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT provider_runs_json FROM scans WHERE id = ?",
+            (scan_id,),
+        ).fetchone()
+        if not row:
+            return
+        runs = _safe_json_loads(row["provider_runs_json"], {})
+        if not isinstance(runs, dict):
+            runs = {}
+        entry = dict(runs.get(run_key) or {})
+        entry.update(run_info)
+        entry["updated_at"] = now
+        runs[run_key] = entry
+        conn.execute(
+            "UPDATE scans SET provider_runs_json = ?, updated_at = ?, heartbeat_at = ? WHERE id = ?",
+            (json.dumps(runs), now, now, scan_id),
+        )
+
+
+def request_scan_cancel(scan_id: int) -> Optional[dict[str, Any]]:
+    """Marks a scan for cancellation (immediately cancelling if still queued)."""
+    now = utc_now_iso()
+    with get_db() as conn:
+        row = conn.execute("SELECT status FROM scans WHERE id = ?", (scan_id,)).fetchone()
+        if not row:
+            return None
+        current_status = str(row["status"])
+        if current_status == "queued":
+            conn.execute(
+                """
+                UPDATE scans
+                SET cancel_requested = 1,
+                    status = 'cancelled',
+                    step_detail = 'Cancelled before execution started',
+                    updated_at = ?,
+                    completed_at = ?
+                WHERE id = ?
+                """,
+                (now, now, scan_id),
+            )
+        elif current_status == "running":
+            conn.execute(
+                """
+                UPDATE scans
+                SET cancel_requested = 1,
+                    step_detail = 'Cancellation requested — stopping safely...',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now, scan_id),
+            )
+    return get_scan(scan_id)
+
+
+def is_scan_cancel_requested(scan_id: int) -> bool:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT cancel_requested, status FROM scans WHERE id = ?",
+            (scan_id,),
+        ).fetchone()
+        if not row:
+            return True
+        return bool(row["cancel_requested"]) or str(row["status"]) == "cancelled"
+
+
+def increment_scan_retry(scan_id: int) -> tuple[int, int]:
+    """Increments `retry_count` and resets `cancel_requested`. Returns (retry_count, max_retries)."""
+    now = utc_now_iso()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT retry_count, max_retries FROM scans WHERE id = ?",
+            (scan_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError(f"Scan {scan_id} not found.")
+        current = int(row["retry_count"] or 0)
+        limit = int(row["max_retries"] or DEFAULT_MAX_RETRIES_PER_SCAN)
+        next_count = current + 1
+        conn.execute(
+            """
+            UPDATE scans
+            SET retry_count = ?,
+                cancel_requested = 0,
+                updated_at = ?,
+                heartbeat_at = ?
+            WHERE id = ?
+            """,
+            (next_count, now, now, scan_id),
+        )
+        return next_count, limit
+
+
 def update_scan_progress(
     scan_id: int,
     *,
@@ -412,13 +765,24 @@ def update_scan_progress(
     target_accounts: Optional[list[str]] = None,
     stats: Optional[dict[str, Any]] = None,
     error_message: Optional[str] = None,
+    clear_error_message: bool = False,
+    cost_estimate_usd: Optional[float] = None,
+    provider_runs: Optional[dict[str, Any]] = None,
 ) -> None:
-    assignments: list[str] = []
-    params: list[Any] = []
+    now = utc_now_iso()
+    assignments: list[str] = ["updated_at = ?", "heartbeat_at = ?"]
+    params: list[Any] = [now, now]
 
     if status is not None:
         assignments.append("status = ?")
         params.append(status)
+        if status == "running":
+            assignments.append("started_at = COALESCE(started_at, ?)")
+            params.append(now)
+            assignments.append("completed_at = NULL")
+        elif status in TERMINAL_SCAN_STATUSES:
+            assignments.append("completed_at = ?")
+            params.append(now)
     if current_step is not None:
         assignments.append("current_step = ?")
         params.append(current_step)
@@ -440,12 +804,17 @@ def update_scan_progress(
     if stats is not None:
         assignments.append("stats_json = ?")
         params.append(json.dumps(stats))
-    if error_message is not None:
+    if clear_error_message:
+        assignments.append("error_message = NULL")
+    elif error_message is not None:
         assignments.append("error_message = ?")
         params.append(error_message)
-
-    if not assignments:
-        return
+    if cost_estimate_usd is not None:
+        assignments.append("cost_estimate_usd = ?")
+        params.append(round(float(cost_estimate_usd), 4))
+    if provider_runs is not None:
+        assignments.append("provider_runs_json = ?")
+        params.append(json.dumps(provider_runs))
 
     params.append(scan_id)
     with get_db() as conn:
@@ -622,6 +991,37 @@ def get_existing_activity_urns(candidate_urns: Optional[list[str]] = None) -> se
     return {str(r["urn"]) for r in rows}
 
 
+def get_assessed_activity_urns(
+    candidate_urns: list[str],
+    *,
+    pitch_fingerprint: str,
+    scoring_version: str = SCORING_VERSION,
+    scan_id: Optional[int] = None,
+) -> set[str]:
+    """
+    Returns URNs that already have a signal assessment for the same
+    `(pitch_fingerprint, scoring_version)` (or within the same `scan_id`).
+    Evidence rows in `activities` remain stored once while permitting separate
+    assessments for different pitches/use cases or scoring versions.
+    """
+    if not candidate_urns:
+        return set()
+    placeholders = ",".join("?" for _ in candidate_urns)
+    params: list[Any] = [*candidate_urns, pitch_fingerprint, scoring_version]
+    sql = (
+        f"SELECT DISTINCT activity_urn FROM signals "
+        f"WHERE activity_urn IN ({placeholders}) "
+        f"AND ((pitch_fingerprint = ? AND COALESCE(scoring_version, 'v2') = ?)"
+    )
+    if scan_id is not None:
+        sql += " OR scan_id = ?"
+        params.append(scan_id)
+    sql += ")"
+    with get_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return {str(r["activity_urn"]) for r in rows}
+
+
 def upsert_activities(activities: list[dict[str, Any]], *, update_contact_on_conflict: bool = False) -> None:
     if not activities:
         return
@@ -688,7 +1088,13 @@ def upsert_activities(activities: list[dict[str, Any]], *, update_contact_on_con
                 )
 
 
-def insert_signals(scan_id: int, evaluations: list[dict[str, Any]]) -> None:
+def insert_signals(
+    scan_id: int,
+    evaluations: list[dict[str, Any]],
+    *,
+    pitch_fingerprint: Optional[str] = None,
+    scoring_version: str = SCORING_VERSION,
+) -> None:
     if not evaluations:
         return
     now = utc_now_iso()
@@ -700,8 +1106,8 @@ def insert_signals(scan_id: int, evaluations: list[dict[str, Any]]) -> None:
                     scan_id, activity_urn, source, scope, is_relevant, confidence, signal_type,
                     reasoning, evidence_quote, quote_verified, suggested_angle,
                     linkedin_note, author_role_fit, inferred_company, persona_rationale,
-                    agent_notes, dismiss_reason, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    agent_notes, dismiss_reason, pitch_fingerprint, scoring_version, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id,
@@ -721,6 +1127,8 @@ def insert_signals(scan_id: int, evaluations: list[dict[str, Any]]) -> None:
                     ev.get("persona_rationale", ""),
                     ev.get("agent_notes"),
                     ev.get("dismiss_reason"),
+                    ev.get("pitch_fingerprint") or pitch_fingerprint,
+                    ev.get("scoring_version") or scoring_version,
                     ev.get("status", "new"),
                     now,
                 ),
@@ -762,6 +1170,7 @@ SELECT
     sig.linkedin_note,
     sig.agent_notes,
     sig.dismiss_reason,
+    COALESCE(sig.scoring_version, 'v2') AS scoring_version,
     sig.status,
     sig.created_at
 FROM signals sig
@@ -824,12 +1233,13 @@ def _hydrate_signal_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str,
         "linkedin_note": data["linkedin_note"] or "",
         "agent_notes": data["agent_notes"],
         "dismiss_reason": data.get("dismiss_reason") or None,
+        "scoring_version": data.get("scoring_version") or SCORING_VERSION,
         "status": data["status"],
         "created_at": data["created_at"],
     }
 
 
-def list_signals(
+def _build_signal_filter_clauses(
     *,
     scan_id: Optional[int] = None,
     account_name: Optional[str] = None,
@@ -839,8 +1249,7 @@ def list_signals(
     min_confidence: float = 0.0,
     status: Optional[str] = None,
     relevant_only: bool = False,
-    limit: int = 200,
-) -> list[dict[str, Any]]:
+) -> tuple[str, list[Any]]:
     clauses: list[str] = ["sig.confidence >= ?"]
     params: list[Any] = [min_confidence]
 
@@ -870,7 +1279,41 @@ def list_signals(
         clauses.append("sig.is_relevant = 1")
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    params.append(limit)
+    return where_sql, params
+
+
+SIGNAL_FROM_SQL = """
+FROM signals sig
+JOIN scans sc ON sc.id = sig.scan_id
+JOIN activities a ON a.urn = sig.activity_urn
+LEFT JOIN contacts c ON c.id = a.contact_id
+"""
+
+
+def list_signals(
+    *,
+    scan_id: Optional[int] = None,
+    account_name: Optional[str] = None,
+    account_domain: Optional[str] = None,
+    source: Optional[str] = None,
+    scope: Optional[str] = None,
+    min_confidence: float = 0.0,
+    status: Optional[str] = None,
+    relevant_only: bool = False,
+    limit: int = 200,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    where_sql, params = _build_signal_filter_clauses(
+        scan_id=scan_id,
+        account_name=account_name,
+        account_domain=account_domain,
+        source=source,
+        scope=scope,
+        min_confidence=min_confidence,
+        status=status,
+        relevant_only=relevant_only,
+    )
+    params.extend([limit, max(0, offset)])
 
     with get_db() as conn:
         rows = conn.execute(
@@ -878,11 +1321,193 @@ def list_signals(
             {SIGNAL_SELECT_SQL}
             {where_sql}
             ORDER BY sig.confidence DESC, sig.id DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
             """,
             params,
         ).fetchall()
         return [_hydrate_signal_row(conn, r) for r in rows]
+
+
+def query_signals_page(
+    *,
+    scan_id: Optional[int] = None,
+    account_name: Optional[str] = None,
+    account_domain: Optional[str] = None,
+    source: Optional[str] = None,
+    scope: Optional[str] = None,
+    min_confidence: float = 0.0,
+    status: Optional[str] = None,
+    relevant_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """
+    Executes server-side filtering before pagination and returns accurate SQL counts
+    across all matching records (status_counts & source_counts) with deterministic ordering.
+    """
+    safe_limit = max(1, min(500, limit))
+    safe_offset = max(0, offset)
+
+    where_sql, params = _build_signal_filter_clauses(
+        scan_id=scan_id,
+        account_name=account_name,
+        account_domain=account_domain,
+        source=source,
+        scope=scope,
+        min_confidence=min_confidence,
+        status=status,
+        relevant_only=relevant_only,
+    )
+    # Status counts apply all active filters EXCEPT status
+    status_where, status_params = _build_signal_filter_clauses(
+        scan_id=scan_id,
+        account_name=account_name,
+        account_domain=account_domain,
+        source=source,
+        scope=scope,
+        min_confidence=min_confidence,
+        status=None,
+        relevant_only=relevant_only,
+    )
+    # Source counts apply all active filters EXCEPT source
+    source_where, source_params = _build_signal_filter_clauses(
+        scan_id=scan_id,
+        account_name=account_name,
+        account_domain=account_domain,
+        source=None,
+        scope=scope,
+        min_confidence=min_confidence,
+        status=status,
+        relevant_only=relevant_only,
+    )
+
+    with get_db() as conn:
+        total_row = conn.execute(
+            f"SELECT COUNT(*) AS cnt {SIGNAL_FROM_SQL} {where_sql}",
+            params,
+        ).fetchone()
+        total = int(total_row["cnt"]) if total_row else 0
+
+        page_rows = conn.execute(
+            f"""
+            {SIGNAL_SELECT_SQL}
+            {where_sql}
+            ORDER BY sig.confidence DESC, sig.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, safe_limit, safe_offset],
+        ).fetchall()
+        items = [_hydrate_signal_row(conn, r) for r in page_rows]
+
+        status_counts: dict[str, int] = {
+            "all": 0,
+            "new": 0,
+            "queued": 0,
+            "reviewed": 0,
+            "actioned": 0,
+            "dismissed": 0,
+        }
+        for row in conn.execute(
+            f"SELECT sig.status AS k, COUNT(*) AS cnt {SIGNAL_FROM_SQL} {status_where} GROUP BY sig.status",
+            status_params,
+        ).fetchall():
+            k = str(row["k"])
+            cnt = int(row["cnt"])
+            status_counts[k] = cnt
+            status_counts["all"] += cnt
+
+        source_counts: dict[str, int] = {}
+        for row in conn.execute(
+            f"""
+            SELECT COALESCE(sig.source, a.source, 'linkedin') AS k, COUNT(*) AS cnt
+            {SIGNAL_FROM_SQL} {source_where}
+            GROUP BY COALESCE(sig.source, a.source, 'linkedin')
+            """,
+            source_params,
+        ).fetchall():
+            source_counts[str(row["k"])] = int(row["cnt"])
+
+    return {
+        "items": items,
+        "total": total,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "has_more": (safe_offset + len(items)) < total,
+        "status_counts": status_counts,
+        "source_counts": source_counts,
+    }
+
+
+def iter_signals_batched(
+    *,
+    scan_id: Optional[int] = None,
+    account_name: Optional[str] = None,
+    account_domain: Optional[str] = None,
+    source: Optional[str] = None,
+    scope: Optional[str] = None,
+    min_confidence: float = 0.0,
+    status: Optional[str] = None,
+    relevant_only: bool = False,
+    batch_size: int = 500,
+) -> Iterator[list[dict[str, Any]]]:
+    """
+    Yields every matching signal in deterministic batches so CSV exports stream
+    all records without silently capping at 500 rows or loading unbounded memory.
+    """
+    where_sql, base_params = _build_signal_filter_clauses(
+        scan_id=scan_id,
+        account_name=account_name,
+        account_domain=account_domain,
+        source=source,
+        scope=scope,
+        min_confidence=min_confidence,
+        status=status,
+        relevant_only=relevant_only,
+    )
+    offset = 0
+    safe_batch = max(1, min(2000, batch_size))
+    while True:
+        with get_db() as conn:
+            rows = conn.execute(
+                f"""
+                {SIGNAL_SELECT_SQL}
+                {where_sql}
+                ORDER BY sig.confidence DESC, sig.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*base_params, safe_batch, offset],
+            ).fetchall()
+            if not rows:
+                break
+            batch = [_hydrate_signal_row(conn, r) for r in rows]
+        yield batch
+        if len(batch) < safe_batch:
+            break
+        offset += len(batch)
+
+
+def count_scan_signals(scan_id: int, *, high_intent_threshold: float = 0.75) -> tuple[int, int, int]:
+    """Returns (total_signals_scored, high_intent_signals, unique_contacts) for a scan."""
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_scored,
+                SUM(CASE WHEN is_relevant = 1 AND confidence >= ? THEN 1 ELSE 0 END) AS high_intent
+            FROM signals
+            WHERE scan_id = ?
+            """,
+            (high_intent_threshold, scan_id),
+        ).fetchone()
+        c_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM contacts WHERE scan_id = ?",
+            (scan_id,),
+        ).fetchone()
+    return (
+        int(row["total_scored"] or 0) if row else 0,
+        int(row["high_intent"] or 0) if row else 0,
+        int(c_row["cnt"] or 0) if c_row else 0,
+    )
 
 
 def get_signal(signal_id: int) -> Optional[dict[str, Any]]:

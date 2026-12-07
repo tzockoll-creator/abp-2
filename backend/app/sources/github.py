@@ -11,7 +11,13 @@ from typing import Any, Optional, Tuple
 
 import httpx
 
-from app.config import DEFAULT_MAX_AGE_DAYS, GITHUB_API_BASE_URL, SAMPLE_FIXTURE_PATH, get_settings
+from app.config import (
+    DEFAULT_MAX_AGE_DAYS,
+    GITHUB_API_BASE_URL,
+    MAX_TARGET_ACCOUNTS,
+    SAMPLE_FIXTURE_PATH,
+    get_settings,
+)
 from app.pipeline.apify_client import ProgressCallback, emit_progress
 from app.schemas import RawSignalItem
 from app.sources.utils import company_matches_target, make_stable_urn, parse_iso_datetime
@@ -127,7 +133,7 @@ async def collect_github_signals(
         items = load_mock_github_signals(target_accounts)
         return items, {"github_requests": 0}
 
-    accounts = [a.strip() for a in target_accounts if a and a.strip()][:20]
+    accounts = [a.strip() for a in target_accounts if a and a.strip()][:MAX_TARGET_ACCOUNTS]
     if not accounts:
         return [], {"github_requests": 0, "skipped": "No target accounts for GitHub org scan"}
 

@@ -9,7 +9,7 @@ from typing import Any, Optional, Tuple
 
 import httpx
 
-from app.config import DEFAULT_MAX_AGE_DAYS, SAMPLE_FIXTURE_PATH, get_settings
+from app.config import DEFAULT_MAX_AGE_DAYS, MAX_TARGET_ACCOUNTS, SAMPLE_FIXTURE_PATH, get_settings
 from app.pipeline.apify_client import ProgressCallback, emit_progress
 from app.schemas import RawSignalItem
 from app.sources.serper_client import serper_query
@@ -95,7 +95,7 @@ async def collect_news_and_blog_signals(
     if not settings.has_serper_key:
         return [], {"serper_requests": 0, "skipped": "SERPER_API_KEY not configured"}
 
-    accounts = [a.strip() for a in target_accounts if a and a.strip()][:20]
+    accounts = [a.strip() for a in target_accounts if a and a.strip()][:MAX_TARGET_ACCOUNTS]
     if not accounts:
         return [], {"serper_requests": 0, "skipped": "No target accounts provided for News & Blogs"}
 

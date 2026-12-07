@@ -47,6 +47,29 @@ MAX_ENRICH_WINNERS = 15
 ENRICH_CONFIDENCE_THRESHOLD = 0.75
 CLASSIFIER_BATCH_SIZE = 20
 APIFY_MAX_WAIT_SECONDS = 1800.0  # 30 minutes
+SCORING_VERSION = "v2"
+DEFAULT_MAX_RETRIES_PER_SCAN = 3
+DEFAULT_MAX_DAILY_SPEND_USD = 25.0
+
+# Conservative unit cost estimates for spend tracking & budget guards (USD)
+COST_PER_APIFY_RUN_USD = 0.05
+COST_PER_SERPER_REQ_USD = 0.001
+COST_PER_GEMINI_REQ_USD = 0.002
+
+
+def estimate_scan_cost_usd(stats: dict[str, object], *, mode: str) -> float:
+    """Computes an approximate USD provider spend estimate from scan telemetry."""
+    if mode != "live":
+        return 0.0
+    apify_runs = int(stats.get("apify_actor_runs") or 0)  # type: ignore[arg-type]
+    serper_reqs = int(stats.get("serper_requests") or 0)  # type: ignore[arg-type]
+    gemini_reqs = int(stats.get("gemini_requests") or 0)  # type: ignore[arg-type]
+    total = (
+        apify_runs * COST_PER_APIFY_RUN_USD
+        + serper_reqs * COST_PER_SERPER_REQ_USD
+        + gemini_reqs * COST_PER_GEMINI_REQ_USD
+    )
+    return round(total, 4)
 
 
 @dataclass(frozen=True)
@@ -59,6 +82,9 @@ class Settings:
     github_token: str
     max_daily_live_scans: int
     gemini_model: str = GEMINI_MODEL
+    scoring_version: str = SCORING_VERSION
+    max_retries_per_scan: int = DEFAULT_MAX_RETRIES_PER_SCAN
+    max_daily_spend_usd: float = DEFAULT_MAX_DAILY_SPEND_USD
 
     @property
     def has_gemini_key(self) -> bool:
@@ -125,6 +151,18 @@ def get_settings() -> Settings:
 
     sec_ua = _get("SEC_USER_AGENT", SEC_DEFAULT_USER_AGENT) or SEC_DEFAULT_USER_AGENT
 
+    raw_retries = _get("MAX_RETRIES_PER_SCAN", str(DEFAULT_MAX_RETRIES_PER_SCAN))
+    try:
+        max_retries = max(1, min(10, int(raw_retries)))
+    except ValueError:
+        max_retries = DEFAULT_MAX_RETRIES_PER_SCAN
+
+    raw_spend = _get("MAX_DAILY_ESTIMATED_SPEND_USD", str(DEFAULT_MAX_DAILY_SPEND_USD))
+    try:
+        max_spend = max(0.0, float(raw_spend))
+    except ValueError:
+        max_spend = DEFAULT_MAX_DAILY_SPEND_USD
+
     return Settings(
         db_path=db_path,
         gemini_api_key=_get("GEMINI_API_KEY"),
@@ -134,4 +172,7 @@ def get_settings() -> Settings:
         github_token=_get("GITHUB_TOKEN"),
         max_daily_live_scans=max_daily,
         gemini_model=_get("GEMINI_MODEL", GEMINI_MODEL) or GEMINI_MODEL,
+        scoring_version=_get("SCORING_VERSION", SCORING_VERSION) or SCORING_VERSION,
+        max_retries_per_scan=max_retries,
+        max_daily_spend_usd=max_spend,
     )

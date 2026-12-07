@@ -1,5 +1,20 @@
 export type ScanMode = "mock" | "live";
-export type ScanStatus = "queued" | "running" | "completed" | "failed";
+export type ScanStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "partial"
+  | "interrupted"
+  | "cancelled"
+  | "failed";
+export type SourceOutcomeStatus = "succeeded" | "empty" | "skipped" | "failed";
+
+export interface SourceResult {
+  status: SourceOutcomeStatus;
+  items_collected: number;
+  warnings: string[];
+  error?: string | null;
+}
 export type SignalSource =
   | "linkedin"
   | "jobs"
@@ -44,6 +59,10 @@ export interface HealthStatus {
   live_scans_today: number;
   max_daily_live_scans: number;
   remaining_live_scans_today: number;
+  interrupted_scans_count?: number;
+  daily_estimated_spend_usd?: number;
+  max_daily_spend_usd?: number;
+  remaining_daily_spend_usd?: number;
 }
 
 export interface Contact {
@@ -81,8 +100,12 @@ export interface ScanStats {
   sec_requests?: number;
   github_requests?: number;
   gemini_requests?: number;
+  retry_attempts?: number;
+  estimated_cost_usd?: number;
   source_counts?: Record<string, number>;
   source_errors?: Record<string, string>;
+  source_warnings?: Record<string, string[]>;
+  source_results?: Record<string, SourceResult>;
 }
 
 export interface ScanSummary {
@@ -103,6 +126,15 @@ export interface ScanSummary {
   step_detail?: string | null;
   stats: ScanStats;
   error_message?: string | null;
+  scoring_version?: string;
+  started_at?: string | null;
+  updated_at?: string | null;
+  heartbeat_at?: string | null;
+  completed_at?: string | null;
+  cancel_requested?: boolean;
+  retry_count?: number;
+  max_retries?: number;
+  cost_estimate_usd?: number;
   created_at: string;
   reused_existing?: boolean;
 }
@@ -146,6 +178,16 @@ export interface SignalItem {
   dismiss_reason?: DismissReason | null;
   status: SignalStatus;
   created_at: string;
+}
+
+export interface SignalPageResponse {
+  items: SignalItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  status_counts: Record<string, number>;
+  source_counts: Record<string, number>;
 }
 
 export interface ScanCreatePayload {

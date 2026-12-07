@@ -23,7 +23,9 @@ from app.config import (
 )
 from app.pipeline.apify_client import (
     APIFY_HTTP_LIMITS,
+    CancelCheckCallback,
     ProgressCallback,
+    ProviderRunCallback,
     emit_progress,
     run_apify_actor_async,
 )
@@ -440,6 +442,10 @@ async def _run_apify_post_search(
     label: str = "post search",
     progress_cb: Optional[ProgressCallback] = None,
     max_wait_seconds: float = APIFY_MAX_WAIT_SECONDS,
+    existing_run_id: Optional[str] = None,
+    existing_dataset_id: Optional[str] = None,
+    on_run_started: Optional[ProviderRunCallback] = None,
+    cancel_check: Optional[CancelCheckCallback] = None,
 ) -> list[dict[str, Any]]:
     async with httpx.AsyncClient(timeout=60.0, limits=APIFY_HTTP_LIMITS) as client:
         return await run_apify_actor_async(
@@ -450,6 +456,10 @@ async def _run_apify_post_search(
             label=label,
             progress_cb=progress_cb,
             max_wait_seconds=max_wait_seconds,
+            existing_run_id=existing_run_id,
+            existing_dataset_id=existing_dataset_id,
+            on_run_started=on_run_started,
+            cancel_check=cancel_check,
         )
 
 
@@ -463,10 +473,15 @@ async def collect_linkedin_signals(
     max_comments_per_post: int = DEFAULT_MAX_COMMENTS_PER_POST,
     mock: bool = True,
     progress_cb: Optional[ProgressCallback] = None,
+    existing_provider_runs: Optional[dict[str, Any]] = None,
+    on_provider_run: Optional[Any] = None,
+    cancel_check: Optional[CancelCheckCallback] = None,
 ) -> Tuple[list[RawSignalItem], dict[str, Any]]:
     """
     Pure async LinkedIn collector (MCP-ready).
     Returns (items, telemetry) where telemetry contains posts_count, comments_count, apify_actor_runs.
+    Supports crash/restart recovery via `existing_provider_runs` so already-started Apify runs
+    are resumed instead of creating duplicate paid actor jobs.
     """
     if mock:
         acts, posts_count, comments_count = load_mock_linkedin_signals(
@@ -495,7 +510,11 @@ async def collect_linkedin_signals(
         f"LinkedIn: searching {scope_desc} with {len(search_queries)} pain queries...",
     )
 
+    prior_runs = existing_provider_runs or {}
+    new_runs_started = 0
+
     async def _run_batch(batch_idx: int, batch_accounts: list[str]) -> list[dict[str, Any]]:
+        nonlocal new_runs_started
         payload = build_post_search_payload(
             search_queries,
             target_accounts=batch_accounts or None,
@@ -509,11 +528,29 @@ async def collect_linkedin_signals(
             if len(batches) > 1
             else "LinkedIn"
         )
+        run_key = f"linkedin:batch:{batch_idx}"
+        prior = prior_runs.get(run_key) if isinstance(prior_runs.get(run_key), dict) else None
+        existing_run_id = None
+        existing_dataset_id = None
+        if prior and prior.get("run_id") and prior.get("status") not in ("FAILED", "ABORTED", "TIMED-OUT"):
+            existing_run_id = str(prior["run_id"])
+            existing_dataset_id = str(prior["dataset_id"]) if prior.get("dataset_id") else None
+        else:
+            new_runs_started += 1
+
+        def _record_run(info: dict[str, Any]) -> None:
+            if on_provider_run:
+                on_provider_run(run_key, info)
+
         return await _run_apify_post_search(
             settings.apify_api_token,
             payload,
             label=batch_label,
             progress_cb=progress_cb,
+            existing_run_id=existing_run_id,
+            existing_dataset_id=existing_dataset_id,
+            on_run_started=_record_run if on_provider_run else None,
+            cancel_check=cancel_check,
         )
 
     batch_results = await asyncio.gather(
@@ -527,5 +564,5 @@ async def collect_linkedin_signals(
     return activities, {
         "posts_scraped": posts_count,
         "comments_scraped": comments_count,
-        "apify_actor_runs": len(batches),
+        "apify_actor_runs": new_runs_started,
     }

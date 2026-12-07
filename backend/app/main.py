@@ -6,19 +6,22 @@ import asyncio
 import csv
 import io
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Iterator, Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from app import db
 from app.config import get_settings
-from app.pipeline.runner import run_scan_pipeline
+from app.pipeline.runner import retry_scan_sources, run_scan_pipeline
 from app.schemas import (
     HealthResponse,
     ScanCreateRequest,
     ScanDetailResponse,
+    ScanRetryRequest,
     ScanSummaryResponse,
+    SignalPageResponse,
     SignalPatchRequest,
     SignalResponse,
     SignalScope,
@@ -30,17 +33,19 @@ from app.schemas import (
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     db.init_db()
+    db.mark_interrupted_scans_on_startup()
     yield
 
 
 app = FastAPI(
     title="signal-watch API",
-    version="2.1.0",
+    version="2.2.0",
     description=(
         "Local Multi-Source Pain-First B2B buying-signal engine and agent-ready API. "
         "Collects account & person signals across LinkedIn, ATS Job Postings, Executive News & "
         "Engineering Blogs, SEC EDGAR / Earnings Calls, Conference Talks & YouTube, and GitHub, "
-        "enforcing precision target-account & negative-persona pre-filters and Gemini scoring."
+        "with per-source partial-completion tracking, targeted retries, server-side pagination, "
+        "and unbounded streaming CSV export."
     ),
     lifespan=lifespan,
 )
@@ -67,6 +72,8 @@ def get_health() -> HealthResponse:
     settings = get_settings()
     used_today = db.count_live_scans_today()
     remaining = max(0, settings.max_daily_live_scans - used_today)
+    spend_today = db.sum_live_spend_today_usd()
+    remaining_spend = round(max(0.0, settings.max_daily_spend_usd - spend_today), 4)
     return HealthResponse(
         status="ok",
         has_gemini_key=settings.has_gemini_key,
@@ -79,6 +86,10 @@ def get_health() -> HealthResponse:
         live_scans_today=used_today,
         max_daily_live_scans=settings.max_daily_live_scans,
         remaining_live_scans_today=remaining,
+        interrupted_scans_count=db.count_interrupted_scans(),
+        daily_estimated_spend_usd=spend_today,
+        max_daily_spend_usd=settings.max_daily_spend_usd,
+        remaining_daily_spend_usd=remaining_spend,
     )
 
 
@@ -101,10 +112,13 @@ async def create_scan_endpoint(
         ),
     ),
 ) -> ScanDetailResponse:
+    settings = get_settings()
     mode = "mock" if payload.mock else "live"
     target_accounts = payload.resolved_target_accounts()
     display_account = payload.resolved_display_account_name()
     selected_sources = list(payload.sources)
+    request_payload = payload.normalized_request_payload(scoring_version=settings.scoring_version)
+    request_fingerprint = payload.compute_fingerprint(scoring_version=settings.scoring_version)
 
     if payload.reuse_within_hours is not None:
         existing = db.find_recent_matching_scan(
@@ -115,13 +129,20 @@ async def create_scan_endpoint(
             target_accounts=target_accounts,
             territory_or_focus=payload.territory_or_focus,
             enabled_sources=selected_sources,
+            request_fingerprint=request_fingerprint,
         )
         if existing:
             if wait and existing["status"] in ("queued", "running"):
                 for _ in range(60):
                     await asyncio.sleep(1.0)
                     refreshed = db.get_scan(existing["id"])
-                    if refreshed and refreshed["status"] in ("completed", "failed"):
+                    if refreshed and refreshed["status"] in (
+                        "completed",
+                        "partial",
+                        "failed",
+                        "cancelled",
+                        "interrupted",
+                    ):
                         refreshed["reused_existing"] = True
                         response.status_code = 200
                         return ScanDetailResponse(**refreshed)
@@ -129,7 +150,6 @@ async def create_scan_endpoint(
             return ScanDetailResponse(**existing)
 
     if not payload.mock:
-        settings = get_settings()
         missing = settings.missing_live_keys(selected_sources)
         if missing:
             raise HTTPException(
@@ -152,6 +172,18 @@ async def create_scan_endpoint(
                     ),
                 },
             )
+        spend_today = db.sum_live_spend_today_usd()
+        if settings.max_daily_spend_usd > 0 and spend_today >= settings.max_daily_spend_usd:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "error_code": "DAILY_SPEND_LIMIT_EXCEEDED",
+                    "message": (
+                        f"Daily estimated spend limit reached (${spend_today:.2f}/${settings.max_daily_spend_usd:.2f}). "
+                        "Increase MAX_DAILY_ESTIMATED_SPEND_USD in .env or use mock=true."
+                    ),
+                },
+            )
 
     scan_id = db.create_scan(
         account_name=display_account,
@@ -162,6 +194,10 @@ async def create_scan_endpoint(
         territory_or_focus=payload.territory_or_focus,
         enabled_sources=selected_sources,
         enrich_winners=payload.enrich_winners,
+        request_payload=request_payload,
+        request_fingerprint=request_fingerprint,
+        scoring_version=settings.scoring_version,
+        max_retries=settings.max_retries_per_scan,
     )
 
     if wait:
@@ -193,6 +229,119 @@ async def create_scan_endpoint(
     return ScanDetailResponse(**created)
 
 
+@app.post(
+    "/api/scans/{scan_id}/retry",
+    response_model=ScanDetailResponse,
+    status_code=202,
+    operation_id="retry_scan_sources",
+    summary="Retry failed, skipped, or explicitly targeted sources on an existing scan",
+)
+async def retry_scan_endpoint(
+    scan_id: int,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    payload: Optional[ScanRetryRequest] = None,
+    wait: bool = Query(default=False, description="When true, executes retry synchronously."),
+) -> ScanDetailResponse:
+    scan = db.get_scan(scan_id)
+    if not scan:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "SCAN_NOT_FOUND", "message": f"Scan {scan_id} not found."},
+        )
+
+    retry_count = int(scan.get("retry_count") or 0)
+    max_retries = int(scan.get("max_retries") or get_settings().max_retries_per_scan)
+    if retry_count >= max_retries:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "MAX_RETRIES_EXCEEDED",
+                "message": (
+                    f"Scan #{scan_id} reached its bounded retry limit ({retry_count}/{max_retries}). "
+                    "Launch a fresh scan if you want to re-run from scratch."
+                ),
+            },
+        )
+
+    req = payload or ScanRetryRequest()
+    target_sources = list(req.sources) if req.sources else None
+
+    if scan["mode"] == "live":
+        settings = get_settings()
+        check_sources = target_sources or list(scan.get("enabled_sources") or ["linkedin"])
+        missing = settings.missing_live_keys(check_sources)
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error_code": "MISSING_LIVE_KEYS",
+                    "message": f"Missing required environment variable(s) for Live Mode: {', '.join(missing)}",
+                    "missing_keys": missing,
+                },
+            )
+        spend_today = db.sum_live_spend_today_usd()
+        if settings.max_daily_spend_usd > 0 and spend_today >= settings.max_daily_spend_usd:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "error_code": "DAILY_SPEND_LIMIT_EXCEEDED",
+                    "message": (
+                        f"Daily estimated spend limit reached (${spend_today:.2f}/${settings.max_daily_spend_usd:.2f})."
+                    ),
+                },
+            )
+
+    db.increment_scan_retry(scan_id)
+
+    if wait:
+        updated = await retry_scan_sources(
+            scan_id,
+            sources=target_sources,
+            github_orgs=req.github_orgs,
+            max_posts_per_query=req.max_posts_per_query,
+            max_age_days=req.max_age_days,
+            include_comments=req.include_comments,
+        )
+        response.status_code = 200
+        return ScanDetailResponse(**updated)
+
+    db.update_scan_progress(
+        scan_id,
+        status="running",
+        current_step="searching_posts",
+        step_detail="Queued targeted source retry...",
+    )
+    background_tasks.add_task(
+        retry_scan_sources,
+        scan_id,
+        sources=target_sources,
+        github_orgs=req.github_orgs,
+        max_posts_per_query=req.max_posts_per_query,
+        max_age_days=req.max_age_days,
+        include_comments=req.include_comments,
+    )
+    refreshed = db.get_scan(scan_id)
+    assert refreshed is not None
+    return ScanDetailResponse(**refreshed)
+
+
+@app.post(
+    "/api/scans/{scan_id}/cancel",
+    response_model=ScanDetailResponse,
+    operation_id="cancel_scan",
+    summary="Request safe cancellation of a queued or running scan",
+)
+def cancel_scan_endpoint(scan_id: int) -> ScanDetailResponse:
+    cancelled = db.request_scan_cancel(scan_id)
+    if not cancelled:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "SCAN_NOT_FOUND", "message": f"Scan {scan_id} not found."},
+        )
+    return ScanDetailResponse(**cancelled)
+
+
 @app.get(
     "/api/scans",
     response_model=list[ScanSummaryResponse],
@@ -210,7 +359,7 @@ def list_scans_endpoint(
     "/api/scans/{scan_id}",
     response_model=ScanDetailResponse,
     operation_id="get_scan",
-    summary="Get full details, search queries, backed-in contacts, and live progress for a scan",
+    summary="Get full details, per-source results/warnings, backed-in contacts, and live progress",
 )
 def get_scan_endpoint(scan_id: int) -> ScanDetailResponse:
     scan = db.get_scan(scan_id)
@@ -226,7 +375,7 @@ def get_scan_endpoint(scan_id: int) -> ScanDetailResponse:
     "/api/signals",
     response_model=list[SignalResponse],
     operation_id="list_signals",
-    summary="Query surfaced buying signals filtered by scan, account, source, scope, confidence, and status",
+    summary="Query surfaced buying signals filtered server-side by scan, account, source, scope, confidence, and status",
 )
 def list_signals_endpoint(
     scan_id: Optional[int] = Query(default=None, description="Filter by scan ID"),
@@ -238,6 +387,7 @@ def list_signals_endpoint(
     status: Optional[SignalStatus] = Query(default=None, description="Filter by signal workflow status"),
     relevant_only: bool = Query(default=False, description="Only return signals marked is_relevant=true"),
     limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> list[SignalResponse]:
     rows = db.list_signals(
         scan_id=scan_id,
@@ -249,101 +399,156 @@ def list_signals_endpoint(
         status=status,
         relevant_only=relevant_only,
         limit=limit,
+        offset=offset,
     )
     return [SignalResponse(**r) for r in rows]
 
 
 @app.get(
-    "/api/signals/export.csv",
-    operation_id="export_signals_csv",
-    summary="Export filtered buying signals as CSV for Clay, Apollo, HubSpot, or Sheets",
+    "/api/signals/page",
+    response_model=SignalPageResponse,
+    operation_id="list_signals_paginated",
+    summary="Server-side filtered and deterministically paginated signals with accurate SQL status & source counts",
 )
-def export_signals_csv_endpoint(
+def list_signals_page_endpoint(
     scan_id: Optional[int] = Query(default=None),
+    account_name: Optional[str] = Query(default=None),
+    account_domain: Optional[str] = Query(default=None),
     source: Optional[SignalSource] = Query(default=None),
     scope: Optional[SignalScope] = Query(default=None),
     min_confidence: float = Query(default=0.0, ge=0.0, le=1.0),
     status: Optional[SignalStatus] = Query(default=None),
     relevant_only: bool = Query(default=False),
-) -> Response:
-    rows = db.list_signals(
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> SignalPageResponse:
+    page = db.query_signals_page(
         scan_id=scan_id,
+        account_name=account_name,
+        account_domain=account_domain,
         source=source,
         scope=scope,
         min_confidence=min_confidence,
         status=status,
         relevant_only=relevant_only,
-        limit=500,
+        limit=limit,
+        offset=offset,
     )
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(
-        [
-            "signal_id",
-            "scan_id",
-            "source",
-            "scope",
-            "account_name",
-            "account_domain",
-            "contact_name",
-            "contact_title",
-            "contact_company",
-            "contact_location",
-            "author_role_fit",
-            "persona_rationale",
-            "contact_linkedin_url",
-            "item_title",
-            "activity_type",
-            "published_at",
-            "confidence",
-            "signal_type",
-            "status",
-            "dismiss_reason",
-            "quote_verified",
-            "evidence_quote",
-            "linkedin_note",
-            "suggested_angle",
-            "post_url",
-            "reasoning",
-            "agent_notes",
-        ]
+    return SignalPageResponse(
+        items=[SignalResponse(**r) for r in page["items"]],
+        total=page["total"],
+        limit=page["limit"],
+        offset=page["offset"],
+        has_more=page["has_more"],
+        status_counts=page["status_counts"],
+        source_counts=page["source_counts"],
     )
-    for r in rows:
-        writer.writerow(
-            [
-                r["id"],
-                r["scan_id"],
-                r["source"],
-                r["scope"],
-                r["account_name"],
-                r["account_domain"] or "",
-                r["contact_name"],
-                r["contact_title"],
-                r["contact_company"] or "",
-                r["contact_location"] or "",
-                r["author_role_fit"],
-                r["persona_rationale"],
-                r["contact_linkedin_url"],
-                r["item_title"] or "",
-                r["activity_type"],
-                r["published_at"] or "",
-                r["confidence"],
-                r["signal_type"],
-                r["status"],
-                r["dismiss_reason"] or "",
-                r["quote_verified"],
-                r["evidence_quote"],
-                r["linkedin_note"],
-                r["suggested_angle"],
-                r["post_url"],
-                r["reasoning"],
-                r["agent_notes"] or "",
-            ]
-        )
+
+
+CSV_HEADERS = [
+    "signal_id",
+    "scan_id",
+    "source",
+    "scope",
+    "account_name",
+    "account_domain",
+    "contact_name",
+    "contact_title",
+    "contact_company",
+    "contact_location",
+    "author_role_fit",
+    "persona_rationale",
+    "contact_linkedin_url",
+    "item_title",
+    "activity_type",
+    "published_at",
+    "confidence",
+    "signal_type",
+    "status",
+    "dismiss_reason",
+    "quote_verified",
+    "evidence_quote",
+    "linkedin_note",
+    "suggested_angle",
+    "post_url",
+    "reasoning",
+    "agent_notes",
+]
+
+
+@app.get(
+    "/api/signals/export.csv",
+    operation_id="export_signals_csv",
+    summary="Stream every matching buying signal as CSV without truncation",
+)
+def export_signals_csv_endpoint(
+    scan_id: Optional[int] = Query(default=None),
+    account_name: Optional[str] = Query(default=None),
+    account_domain: Optional[str] = Query(default=None),
+    source: Optional[SignalSource] = Query(default=None),
+    scope: Optional[SignalScope] = Query(default=None),
+    min_confidence: float = Query(default=0.0, ge=0.0, le=1.0),
+    status: Optional[SignalStatus] = Query(default=None),
+    relevant_only: bool = Query(default=False),
+) -> StreamingResponse:
+    def _stream_csv() -> Iterator[str]:
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(CSV_HEADERS)
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+
+        for batch in db.iter_signals_batched(
+            scan_id=scan_id,
+            account_name=account_name,
+            account_domain=account_domain,
+            source=source,
+            scope=scope,
+            min_confidence=min_confidence,
+            status=status,
+            relevant_only=relevant_only,
+            batch_size=500,
+        ):
+            for r in batch:
+                writer.writerow(
+                    [
+                        r["id"],
+                        r["scan_id"],
+                        r["source"],
+                        r["scope"],
+                        r["account_name"],
+                        r["account_domain"] or "",
+                        r["contact_name"],
+                        r["contact_title"],
+                        r["contact_company"] or "",
+                        r["contact_location"] or "",
+                        r["author_role_fit"],
+                        r["persona_rationale"],
+                        r["contact_linkedin_url"],
+                        r["item_title"] or "",
+                        r["activity_type"],
+                        r["published_at"] or "",
+                        r["confidence"],
+                        r["signal_type"],
+                        r["status"],
+                        r["dismiss_reason"] or "",
+                        r["quote_verified"],
+                        r["evidence_quote"],
+                        r["linkedin_note"],
+                        r["suggested_angle"],
+                        r["post_url"],
+                        r["reasoning"],
+                        r["agent_notes"] or "",
+                    ]
+                )
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
 
     filename = f"signal-watch-scan-{scan_id}.csv" if scan_id else "signal-watch-signals.csv"
-    return Response(
-        content=buf.getvalue(),
+    return StreamingResponse(
+        _stream_csv(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
