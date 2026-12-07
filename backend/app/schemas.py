@@ -1,0 +1,499 @@
+"""Pydantic v2 models for REST API contracts, unified multi-source signals, and Gemini outputs."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+ScanMode = Literal["mock", "live"]
+ScanStatus = Literal["queued", "running", "completed", "failed"]
+SignalSource = Literal["linkedin", "jobs", "news_blogs", "sec_edgar", "talks", "github"]
+SignalScope = Literal["person", "account"]
+ActivityType = Literal[
+    "post",
+    "comment",
+    "job_posting",
+    "news",
+    "blog",
+    "sec_filing",
+    "earnings_call",
+    "talk",
+    "github_repo",
+]
+SignalStatus = Literal["new", "queued", "reviewed", "actioned", "dismissed"]
+DismissReason = Literal[
+    "Off-target company",
+    "Generic fluff",
+    "Wrong persona",
+    "Bad outreach angle",
+    "Other",
+]
+AuthorRoleFit = Literal[
+    "Decision Maker",
+    "Champion",
+    "Practitioner",
+    "Vendor/Agency",
+    "Unknown",
+]
+
+
+# ---------------------------------------------------------------------------
+# Gemini Structured Output Schemas
+# ---------------------------------------------------------------------------
+
+
+class PainQueryPlan(BaseModel):
+    """Stage 1 structured output from gemini-3.5-flash-lite."""
+
+    search_queries: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=6,
+        description="3 to 5 realistic buyer-language LinkedIn post search queries (natural phrases & Boolean ORs).",
+    )
+    account_signal_keywords: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        description="3 to 5 crisp technical/pain keywords for ATS job postings, news, engineering blogs, SEC/earnings, and GitHub.",
+    )
+    pain_indicators: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=8,
+        description="3 to 5 concrete operational symptoms, bottlenecks, or buying triggers to score against.",
+    )
+    ideal_personas: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        description="3 to 5 likely buyer or champion archetypes used post-scoring for persona alignment.",
+    )
+    exclude_vendor_terms: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        description="2 to 5 terms/phrases that typically signal a competing vendor or agency pitching this space.",
+    )
+    excluded_persona_keywords: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description="Job-title keywords to exclude as non-buyers for this pitch (e.g. 'sales director', 'account executive', 'recruiter').",
+    )
+    resolved_companies: list[str] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Canonical public LinkedIn company names fuzzy-resolved from target_accounts (fixing typos, legal entities, abbreviations, and truncated CRM names; no commas).",
+    )
+
+    @field_validator(
+        "search_queries",
+        "account_signal_keywords",
+        "pain_indicators",
+        "ideal_personas",
+        "exclude_vendor_terms",
+        "excluded_persona_keywords",
+        "resolved_companies",
+    )
+    @classmethod
+    def strip_empty_items(cls, values: list[str]) -> list[str]:
+        return [v.strip() for v in values if v and v.strip()]
+
+
+class SignalEvaluation(BaseModel):
+    """Single-item semantic evaluation + Persona Back-In schema."""
+
+    is_relevant: bool = Field(
+        ...,
+        description="True ONLY if the item expresses genuine buyer pain, funded initiative, or relevant strategic trigger—NEVER true for vendors/agencies or throwaway social/RSVP comments.",
+    )
+    confidence: float = Field(
+        ...,
+        ge=0.0,
+        le=1.0,
+        description="Buying-intent confidence score from 0.0 (noise/vendor/throwaway) to 1.0 (explicit active buying pain or funded mandate).",
+    )
+    signal_type: str = Field(
+        ...,
+        min_length=2,
+        max_length=80,
+        description="Short label e.g. 'Active Evaluation', 'Acute Workflow Pain', 'Funded Hiring', 'Executive Mandate', 'Tech Modernization', 'Vendor Pitch', or 'Unrelated'.",
+    )
+    reasoning: str = Field(
+        default="",
+        max_length=500,
+        description="1-sentence explanation of why this activity was scored at this confidence level.",
+    )
+    evidence_quote: str = Field(
+        ...,
+        description="Verbatim quote copied directly from the activity text evidencing the signal.",
+    )
+    suggested_angle: str = Field(
+        ...,
+        description="Tailored 2-3 sentence cold email or DM opener referencing their specific comment/post/job/filing/talk naturally without cliches.",
+    )
+    linkedin_note: str = Field(
+        default="",
+        max_length=300,
+        description="Concise LinkedIn connection request note (strictly <= 280 characters).",
+    )
+    author_role_fit: AuthorRoleFit = Field(
+        default="Unknown",
+        description="Buyer persona classification backed out of the author's headline/title (or 'Unknown' for account-scoped items).",
+    )
+    inferred_title: str = Field(
+        default="",
+        max_length=160,
+        description="Cleaned job title extracted from the author's headline, talk abstract, or context.",
+    )
+    inferred_company: str = Field(
+        default="",
+        max_length=160,
+        description="Employer/company name extracted from headline/context or target_account.",
+    )
+    persona_rationale: str = Field(
+        default="",
+        max_length=300,
+        description="1-sentence rationale on the buyer/persona or account-trigger fit.",
+    )
+
+
+class BatchItemEvaluation(SignalEvaluation):
+    """Batched evaluation item tied back to its activity URN."""
+
+    activity_urn: str = Field(
+        ...,
+        description="Exact URN of the evaluated signal item.",
+    )
+
+
+class BatchSignalEvaluation(BaseModel):
+    """Stage 4 batched structured output from gemini-3.5-flash-lite."""
+
+    evaluations: list[BatchItemEvaluation] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Unified Multi-Source Signal Transfer Model (MCP-Ready Collector Output)
+# ---------------------------------------------------------------------------
+
+
+class DiscoveredContact(BaseModel):
+    name: str
+    title: str
+    linkedin_url: str
+    company: Optional[str] = None
+    location: Optional[str] = None
+    persona_fit: Optional[str] = None
+    snippet: Optional[str] = None
+    enriched: bool = False
+
+
+class RawSignalItem(BaseModel):
+    """
+    Unified Pydantic model returned by every pure-Python source collector
+    (`sources/linkedin.py`, `sources/jobs.py`, `sources/news.py`,
+    `sources/sec_edgar.py`, `sources/talks.py`, `sources/github.py`).
+    """
+
+    urn: str
+    source: SignalSource = "linkedin"
+    scope: SignalScope = "person"
+    activity_type: ActivityType = "post"
+    target_account: str = ""
+    title: str = ""
+    text: str
+    parent_post_text: Optional[str] = None
+    post_url: str
+    published_at: Optional[str] = None
+    matched_query: str = ""
+    # Person-scoped metadata (blank for account-scoped triggers)
+    contact_id: Optional[int] = None
+    contact_name: str = ""
+    contact_title: str = ""
+    author_headline: str = ""
+    author_company: str = ""
+    author_location: str = ""
+    linkedin_url: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+# Backward-compatible alias for existing tests and helpers
+RawActivity = RawSignalItem
+
+
+# ---------------------------------------------------------------------------
+# REST API Request & Response Contracts
+# ---------------------------------------------------------------------------
+
+
+class ScanCreateRequest(BaseModel):
+    pitch_or_pain: str = Field(
+        ...,
+        min_length=5,
+        max_length=4000,
+        description="Product pitch or buyer pain point to search signals against.",
+    )
+    account_name: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="Optional single target company name (merged into target_accounts for backward compatibility).",
+    )
+    account_domain: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="Optional company domain (e.g., 'flexport.com') for CRM/agent tagging.",
+    )
+    target_accounts: list[str] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Optional Book of Business (up to 50 company names, auto-batched in chunks of 5 for Apify). Leave empty for Market-Wide pain search.",
+    )
+    territory_or_focus: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="Optional territory, region, or ICP focus (e.g., 'Texas' or 'Texas Retail & Logistics').",
+    )
+    sources: list[SignalSource] = Field(
+        default_factory=lambda: ["linkedin", "jobs", "news_blogs"],
+        min_length=1,
+        description="Signal sources to collect from (default: linkedin + jobs + news_blogs).",
+    )
+    github_orgs: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional mapping of account name -> GitHub organization slug for github source.",
+    )
+    max_posts_per_query: int = Field(
+        default=15,
+        ge=5,
+        le=50,
+        description="Maximum LinkedIn posts to retrieve per generated pain search query (default: 15).",
+    )
+    include_comments: bool = Field(
+        default=True,
+        description="When true, also scrapes comments on matched LinkedIn posts.",
+    )
+    enrich_winners: bool = Field(
+        default=False,
+        description="When true, runs Apify profile scraper on high-confidence (>=0.75) LinkedIn winners to verify title, company, and location.",
+    )
+    max_contacts: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=50,
+        description="Deprecated legacy alias retained for backward compatibility with older clients.",
+    )
+    max_age_days: int = Field(
+        default=90,
+        ge=1,
+        le=365,
+        description="Maximum age in days for collected signals before filtering as stale (default: 90).",
+    )
+    reuse_within_hours: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=720,
+        description="Optional idempotency window in hours; returns an existing scan if the same scope+pitch+mode+sources ran recently.",
+    )
+    mock: bool = Field(
+        default=True,
+        description="When true, bypasses paid API calls using multi-source sample_run.json fixtures ($0 spend).",
+    )
+
+    @field_validator("pitch_or_pain")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field cannot be blank.")
+        return cleaned
+
+    @field_validator("account_name", "territory_or_focus")
+    @classmethod
+    def strip_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("sources")
+    @classmethod
+    def dedup_sources(cls, values: list[SignalSource]) -> list[SignalSource]:
+        seen: set[str] = set()
+        out: list[SignalSource] = []
+        for s in values:
+            if s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out or ["linkedin"]
+
+    @field_validator("target_accounts")
+    @classmethod
+    def clean_target_accounts(cls, values: list[str]) -> list[str]:
+        junk_only = {"llc", "inc", "inc.", "corp", "corp.", "ltd", "ltd.", "co", "co.", "lp", "llp"}
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for raw in values:
+            item = (raw or "").strip()
+            item = re.sub(r"\.{2,}$", "", item).strip()
+            item = re.sub(
+                r",?\s+\b(llc|inc\.?|corp\.?|corporation|ltd\.?|limited|lp|llp)\b\.?$",
+                "",
+                item,
+                flags=re.IGNORECASE,
+            ).strip(" ,;")
+            item = re.sub(r"\s*,\s*", " ", item).strip()
+            item = re.sub(r"\s+", " ", item)
+            if not item or item.lower() in junk_only:
+                continue
+            key = item.lower()
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(item)
+        return cleaned[:50]
+
+    @field_validator("account_domain")
+    @classmethod
+    def normalize_domain(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        for prefix in ("https://", "http://", "www."):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :]
+        cleaned = cleaned.split("/")[0].strip()
+        return cleaned or None
+
+    def resolved_target_accounts(self) -> list[str]:
+        seen: set[str] = set()
+        merged: list[str] = []
+        candidates = [*self.target_accounts]
+        if self.account_name:
+            candidates.insert(0, self.account_name)
+        for item in candidates:
+            clean = item.strip()
+            if not clean:
+                continue
+            key = clean.lower()
+            if key not in seen:
+                seen.add(key)
+                merged.append(clean)
+        return merged[:50]
+
+    def resolved_display_account_name(self) -> str:
+        accounts = self.resolved_target_accounts()
+        if len(accounts) == 1:
+            return accounts[0]
+        if len(accounts) > 1:
+            if self.territory_or_focus:
+                return f"{self.territory_or_focus} ({len(accounts)} accounts)"
+            return f"Book of Business ({len(accounts)} accounts)"
+        if self.territory_or_focus:
+            return f"Market-Wide · {self.territory_or_focus}"
+        return "Market-Wide"
+
+
+class ContactResponse(BaseModel):
+    id: int
+    scan_id: int
+    name: str
+    title: str
+    company: Optional[str] = None
+    location: Optional[str] = None
+    persona_fit: Optional[str] = None
+    linkedin_url: str
+    snippet: Optional[str] = None
+    enriched: bool = False
+    last_checked_at: Optional[str] = None
+
+
+class SignalResponse(BaseModel):
+    id: int
+    scan_id: int
+    account_name: str
+    account_domain: Optional[str] = None
+    source: SignalSource = "linkedin"
+    scope: SignalScope = "person"
+    item_title: Optional[str] = None
+    contact_id: int = 0
+    contact_name: str = ""
+    contact_title: str = ""
+    contact_company: Optional[str] = None
+    contact_location: Optional[str] = None
+    contact_linkedin_url: str = ""
+    author_role_fit: AuthorRoleFit = "Unknown"
+    persona_rationale: str = ""
+    activity_urn: str
+    activity_type: ActivityType
+    activity_text: str
+    parent_post_text: Optional[str] = None
+    post_url: str
+    published_at: Optional[str] = None
+    is_relevant: bool
+    confidence: float
+    signal_type: str
+    reasoning: str = ""
+    evidence_quote: str
+    quote_verified: bool = True
+    suggested_angle: str
+    linkedin_note: str = ""
+    agent_notes: Optional[str] = None
+    dismiss_reason: Optional[str] = None
+    status: SignalStatus
+    created_at: str
+
+
+class ScanSummaryResponse(BaseModel):
+    id: int
+    account_name: str
+    account_domain: Optional[str] = None
+    target_accounts: list[str] = Field(default_factory=list)
+    territory_or_focus: Optional[str] = None
+    enabled_sources: list[SignalSource] = Field(default_factory=lambda: ["linkedin"])
+    pitch_or_pain: str
+    search_queries: list[str] = Field(default_factory=list)
+    target_titles: list[str] = Field(default_factory=list)
+    pain_indicators: list[str] = Field(default_factory=list)
+    enrich_winners: bool = False
+    mode: ScanMode
+    status: ScanStatus
+    current_step: str
+    step_detail: Optional[str] = None
+    stats: dict[str, Any] = Field(default_factory=dict)
+    error_message: Optional[str] = None
+    created_at: str
+    reused_existing: bool = False
+
+
+class ScanDetailResponse(ScanSummaryResponse):
+    contacts: list[ContactResponse] = Field(default_factory=list)
+    top_signals: list[SignalResponse] = Field(default_factory=list)
+
+
+class SignalPatchRequest(BaseModel):
+    status: Optional[SignalStatus] = Field(
+        default=None,
+        description="Updated workflow status ('new', 'queued', 'reviewed', 'actioned', 'dismissed').",
+    )
+    agent_notes: Optional[str] = Field(
+        default=None,
+        max_length=4000,
+        description="Optional agent or rep enrichment notes (CRM ID, verified email, sequence status).",
+    )
+    dismiss_reason: Optional[DismissReason] = Field(
+        default=None,
+        description="Optional structured negative-example reason when dismissing a signal.",
+    )
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    has_gemini_key: bool
+    has_apify_token: bool
+    has_serper_key: bool = False
+    has_sec_user_agent: bool = True
+    has_github_token: bool = False
+    available_sources: dict[str, bool] = Field(default_factory=dict)
+    live_ready: bool
+    live_scans_today: int
+    max_daily_live_scans: int
+    remaining_live_scans_today: int

@@ -1,0 +1,338 @@
+{
+  "default_account": "Northstar Freight & Supply",
+  "contacts": [
+    {
+      "key": "maya_patel",
+      "name": "Maya Patel",
+      "title": "VP of Supply Chain & Logistics",
+      "company": "Northstar Freight",
+      "location": "Greater Houston, Texas",
+      "headline": "VP of Supply Chain & Logistics at Northstar Freight | Carrier Ops & Fulfillment",
+      "linkedin_url": "https://www.linkedin.com/in/maya-patel-supplychain",
+      "snippet": "VP of Supply Chain leading global freight visibility, carrier operations, and fulfillment automation."
+    },
+    {
+      "key": "derek_chen",
+      "name": "Derek Chen",
+      "title": "Corporate Controller",
+      "company": "Lone Star Distribution",
+      "location": "Dallas-Fort Worth Metroplex, Texas",
+      "headline": "Corporate Controller at Lone Star Distribution | CPA | NetSuite",
+      "linkedin_url": "https://www.linkedin.com/in/derek-chen-controller",
+      "snippet": "Corporate Controller overseeing AP automation, freight audit reconciliation, and month-end close."
+    },
+    {
+      "key": "elena_rodriguez",
+      "name": "Elena Rodriguez",
+      "title": "Director of Revenue & Order Operations",
+      "company": "Gulf Coast Logistics",
+      "location": "Austin, Texas",
+      "headline": "Director of Revenue & Order Operations at Gulf Coast Logistics",
+      "linkedin_url": "https://www.linkedin.com/in/elena-rodriguez-ops",
+      "snippet": "Scaling order-to-cash, ERP integrations, and operational data pipelines across North America."
+    },
+    {
+      "key": "marcus_vance",
+      "name": "Marcus Vance",
+      "title": "Head of Enterprise Data & Integrations",
+      "company": "Red River Retail Group",
+      "location": "San Antonio, Texas",
+      "headline": "Head of Enterprise Data & Integrations at Red River Retail Group",
+      "linkedin_url": "https://www.linkedin.com/in/marcus-vance-data",
+      "snippet": "Building real-time operational telemetry, API integrations, and automated workflow orchestration."
+    },
+    {
+      "key": "hannah_brooks",
+      "name": "Hannah Brooks",
+      "title": "Senior Procurement & Vendor Operations Manager",
+      "company": "Brazos Supply Co",
+      "location": "Houston, Texas",
+      "headline": "Senior Procurement & Vendor Operations Manager at Brazos Supply Co",
+      "linkedin_url": "https://www.linkedin.com/in/hannah-brooks-procurement",
+      "snippet": "Managing vendor onboarding, SLA compliance, and SaaS/logistics spend optimization."
+    },
+    {
+      "key": "tyler_grant",
+      "name": "Tyler Grant",
+      "title": "Logistics Operations Manager",
+      "company": "Northstar Freight",
+      "location": "Dallas, Texas",
+      "headline": "Logistics Operations Manager at Northstar Freight",
+      "linkedin_url": "https://www.linkedin.com/in/tyler-grant-logistics",
+      "snippet": "Day-to-day warehouse exception management, 3PL coordination, and shipment tracking."
+    },
+    {
+      "key": "chad_seller",
+      "name": "Chad Miller",
+      "title": "Founder at FreightBot AI",
+      "company": "FreightBot AI",
+      "location": "Miami, Florida",
+      "headline": "I help supply chain teams automate freight invoices in 7 days | Founder at FreightBot AI",
+      "linkedin_url": "https://www.linkedin.com/in/chad-miller-freightbot",
+      "is_vendor": true,
+      "snippet": "Helping supply chain teams eliminate spreadsheets with AI."
+    },
+    {
+      "key": "off_target_commenter",
+      "name": "Jordan Blake",
+      "title": "VP of Engineering",
+      "company": "Charles Schwab",
+      "location": "Westlake, Texas",
+      "headline": "VP of Engineering at Charles Schwab",
+      "linkedin_url": "https://www.linkedin.com/in/jordan-blake-schwab",
+      "is_off_target": true
+    },
+    {
+      "key": "sales_director",
+      "name": "Grant Keller",
+      "title": "Area Sales Director",
+      "company": "Northstar Freight",
+      "location": "Dallas, Texas",
+      "headline": "Area Sales Director at Northstar Freight",
+      "linkedin_url": "https://www.linkedin.com/in/grant-keller-sales",
+      "is_negative_persona": true
+    }
+  ],
+  "activities": [
+    {
+      "urn": "urn:li:comment:(activity:7401001,9001001)",
+      "contact_key": "maya_patel",
+      "activity_type": "comment",
+      "age_days_ago": 2,
+      "matched_query": "\"shipment\" (\"exception\" OR \"visibility\")",
+      "text": "Living this exact nightmare right now. Our ops team is still stitching together status updates from four portals and spreadsheets every morning, and we usually find out a shipment slipped after the customer escalates. Actively evaluating ways to automate exception alerts in Q1.",
+      "parent_post_text": "Hot take: Most supply chain and ops teams don't actually have a visibility problem—they have an exception triage problem. Getting 500 raw status emails a day isn't visibility if nobody knows which 6 orders are about to miss SLA.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401001?commentUrn=9001001"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401002,9001002)",
+      "contact_key": "derek_chen",
+      "activity_type": "comment",
+      "age_days_ago": 4,
+      "matched_query": "\"invoice reconciliation\" OR \"three-way match\"",
+      "text": "100% agree. Three people on my finance team spend the last week of every month manually matching invoices, accessorial charges, and POs across NetSuite and email PDFs. Looking hard at purpose-built automation tools right now because headcount isn't scaling with volume.",
+      "parent_post_text": "Why does B2B invoice and billing reconciliation still feel like 2008? Every Controller I talk to is drowning in three-way match exceptions and disputed charges.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401002?commentUrn=9001002"
+    },
+    {
+      "urn": "urn:li:activity:7401003",
+      "contact_key": "marcus_vance",
+      "activity_type": "post",
+      "age_days_ago": 6,
+      "matched_query": "\"ERP\" \"manual\" OR \"webhook\"",
+      "text": "Unpopular opinion after spending two weeks ripping out brittle webhook glue: legacy enterprise tools charge six figures and still force your engineering team to maintain custom CSV sync scripts just to get clean real-time operational data. Anyone migrated to a modern API-first platform recently that didn't take 6 months to deploy?",
+      "parent_post_text": null,
+      "post_url": "https://www.linkedin.com/posts/marcus-vance-data_integrations-automation-activity-7401003"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401004,9001004)",
+      "contact_key": "elena_rodriguez",
+      "activity_type": "comment",
+      "age_days_ago": 9,
+      "matched_query": "\"supply chain\" (\"evaluating\" OR \"automation\")",
+      "text": "We hit that exact wall once order volume crossed 15k/month. Manual handoffs between sales ops, fulfillment, and finance started dropping context every single day. Putting together our shortlist of workflow automation vendors this month—curious what worked best for mid-market teams?",
+      "parent_post_text": "At what stage did your manual back-office workflows finally snap? For us, spreadsheets held together with duct tape worked right up until Series C scale.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401004?commentUrn=9001004"
+    },
+    {
+      "urn": "urn:li:activity:7401005",
+      "contact_key": "hannah_brooks",
+      "activity_type": "post",
+      "age_days_ago": 14,
+      "matched_query": "\"ERP\" \"consolidating\" OR \"vendor\"",
+      "text": "Wrapping up Q4 vendor renewals and our biggest priority for next quarter is consolidating point tools that don't talk to our core ERP. If a vendor can't prove measurable ROI and clean onboarding in under 30 days, it's an automatic pass from procurement and ops.",
+      "parent_post_text": null,
+      "post_url": "https://www.linkedin.com/posts/hannah-brooks-procurement_saas-procurement-roi-activity-7401005"
+    },
+    {
+      "urn": "urn:li:activity:7401006",
+      "contact_key": "tyler_grant",
+      "activity_type": "post",
+      "age_days_ago": 18,
+      "matched_query": "\"freight\" (\"spreadsheet\" OR \"manual\")",
+      "text": "Grateful to spend the afternoon volunteering at the regional food bank with our warehouse operations crew! Packing 4,200 meal boxes reminded me why great teamwork and local community matter more than anything else.",
+      "parent_post_text": null,
+      "post_url": "https://www.linkedin.com/posts/tyler-grant-logistics_community-volunteering-activity-7401006"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401007,9001007)",
+      "contact_key": "maya_patel",
+      "activity_type": "comment",
+      "age_days_ago": 21,
+      "text": "Nice. Unfortunately, I will miss it due to a business trip. Have a great speech!",
+      "parent_post_text": "Excited to speak next week on ripping out legacy ERP connectors and automating three-way freight reconciliation with AI!",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401007?commentUrn=9001007"
+    },
+    {
+      "urn": "urn:li:activity:7401012",
+      "contact_key": "chad_seller",
+      "activity_type": "post",
+      "age_days_ago": 3,
+      "matched_query": "\"invoice reconciliation\" OR \"three-way match\"",
+      "text": "Still doing three-way freight invoice reconciliation in spreadsheets? We help supply chain teams automate 95% of manual exceptions in 7 days. Comment 'PLAYBOOK' below and I'll send you our free PDF or book a free demo today!",
+      "parent_post_text": null,
+      "post_url": "https://www.linkedin.com/posts/chad-miller-freightbot_playbook-demo-activity-7401012"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401013,9001013)",
+      "contact_key": "off_target_commenter",
+      "activity_type": "comment",
+      "age_days_ago": 2,
+      "text": "Totally agree—we are actively evaluating legacy ERP modernization tools and ripping out manual spreadsheet sync scripts this quarter.",
+      "parent_post_text": "Why modernizing legacy integrations matters in 2026.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401013?commentUrn=9001013"
+    },
+    {
+      "urn": "urn:li:activity:7401014",
+      "contact_key": "sales_director",
+      "activity_type": "post",
+      "age_days_ago": 3,
+      "text": "Enterprise leaders keep asking about modernizing legacy ERP workflows and automating manual three-way invoice reconciliation across regional territories.",
+      "parent_post_text": null,
+      "post_url": "https://www.linkedin.com/posts/grant-keller-sales_erp-modernization-activity-7401014"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401001,9001001)",
+      "contact_key": "maya_patel",
+      "activity_type": "comment",
+      "age_days_ago": 2,
+      "text": "Living this exact nightmare right now. Our ops team is still stitching together status updates from four portals and spreadsheets every morning, and we usually find out a shipment slipped after the customer escalates. Actively evaluating ways to automate exception alerts in Q1.",
+      "parent_post_text": "Hot take: Most supply chain and ops teams don't actually have a visibility problem—they have an exception triage problem.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401001?commentUrn=9001001"
+    },
+    {
+      "urn": "urn:li:activity:7400555",
+      "contact_key": "derek_chen",
+      "activity_type": "post",
+      "age_days_ago": 145,
+      "text": "Throwback to earlier this year when we kicked off our legacy chart-of-accounts cleanup project across three subsidiaries—learned a ton about stakeholder alignment.",
+      "parent_post_text": null,
+      "post_url": "https://www.linkedin.com/posts/derek-chen-controller_finance-accounting-activity-7400555"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401008,9001008)",
+      "contact_key": "derek_chen",
+      "activity_type": "comment",
+      "age_days_ago": 3,
+      "text": "Congrats on the promotion Sarah! Well deserved 🎉",
+      "parent_post_text": "Excited to share that I am stepping into the VP of Finance role!",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401008?commentUrn=9001008"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401009,9001009)",
+      "contact_key": "tyler_grant",
+      "activity_type": "comment",
+      "age_days_ago": 5,
+      "text": "Following this thread closely.",
+      "parent_post_text": "Drop your favorite warehouse KPI dashboard templates in the comments.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401009?commentUrn=9001009"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401010,9001010)",
+      "contact_key": "hannah_brooks",
+      "activity_type": "comment",
+      "age_days_ago": 4,
+      "text": "Great post, thanks so much for sharing these awesome insights with everyone here today!",
+      "parent_post_text": "5 leadership lessons from my first decade in operations.",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401010?commentUrn=9001010"
+    },
+    {
+      "urn": "urn:li:comment:(activity:7401011,9001011)",
+      "contact_key": "elena_rodriguez",
+      "activity_type": "comment",
+      "age_days_ago": 7,
+      "text": "Huge congratulations on the launch team! Really excited to see what you build next!",
+      "parent_post_text": "Today we are announcing our Series A funding round!",
+      "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:7401011?commentUrn=9001011"
+    }
+  ],
+  "jobs": [
+    {
+      "urn": "urn:sw:job:mock-northstar-erp",
+      "account": "Northstar Freight",
+      "ats": "myworkdayjobs",
+      "age_days_ago": 5,
+      "title": "Principal Architect, ERP Modernization & Freight Automation ({account})",
+      "text": "Lead {account}'s multi-year legacy ERP modernization program. Eliminate manual spreadsheet reconciliation across carrier portals and build governed real-time exception alerts and three-way invoice automation.",
+      "url": "https://northstar.wd5.myworkdayjobs.com/careers/job/principal-architect-erp-modernization"
+    },
+    {
+      "urn": "urn:sw:job:mock-lonestar-ai",
+      "account": "Lone Star Distribution",
+      "ats": "greenhouse",
+      "age_days_ago": 9,
+      "title": "Staff AI Platform Engineer — Enterprise Workflow Governance ({account})",
+      "text": "{account} is hiring a Staff AI Platform Engineer to unify fragmented business definitions, replace brittle legacy connectors, and ship governed custom enterprise apps for finance and supply chain ops.",
+      "url": "https://boards.greenhouse.io/lonestardist/jobs/9910421"
+    }
+  ],
+  "news_blogs": [
+    {
+      "urn": "urn:sw:news:mock-cio-appt",
+      "account": "Northstar Freight",
+      "activity_type": "news",
+      "publisher": "Supply Chain Dive",
+      "age_days_ago": 11,
+      "title": "{account} Appoints New CIO to Accelerate Legacy ERP Modernization and AI Automation",
+      "text": "{account} announced the appointment of a new Chief Information Officer tasked with consolidating point tools, modernizing legacy freight systems, and cutting manual back-office reconciliation costs by 35% in 2026.",
+      "url": "https://www.supplychaindive.com/news/northstar-appoints-cio-erp-modernization/701234/"
+    },
+    {
+      "urn": "urn:sw:blog:mock-eng-blog",
+      "account": "Gulf Coast Logistics",
+      "activity_type": "blog",
+      "publisher": "Medium Engineering",
+      "age_days_ago": 14,
+      "title": "Why We Are Ripping Out 14 Legacy Integration Scripts at {account}",
+      "text": "Engineering blog from {account}: maintaining brittle webhook glue and manual CSV syncs between our ERP and warehouse systems burned 30% of sprint capacity—here is our architecture roadmap for unified data governance.",
+      "url": "https://medium.com/gulf-coast-engineering/ripping-out-legacy-integration-scripts-8812"
+    }
+  ],
+  "sec_edgar": [
+    {
+      "urn": "urn:sw:sec:mock-10k-mandate",
+      "account": "Northstar Freight",
+      "activity_type": "sec_filing",
+      "form": "10-K",
+      "age_days_ago": 18,
+      "title": "{account} Form 10-K — Technology Modernization & Cost Mandate",
+      "text": "{account} Form 10-K: Management highlighted a $45M multi-year technology modernization initiative to retire legacy ERP modules, unify governed enterprise data, and automate manual freight invoice reconciliation.",
+      "url": "https://www.sec.gov/Archives/edgar/data/0001234567/000123456726000010/form10k.htm"
+    },
+    {
+      "urn": "urn:sw:earnings:mock-q4-call",
+      "account": "Lone Star Distribution",
+      "activity_type": "earnings_call",
+      "age_days_ago": 12,
+      "title": "{account} Q4 Earnings Call Transcript — AI & Back-Office Automation",
+      "text": "During the {account} Q4 earnings call, the CFO emphasized that AI-driven workflow automation and ERP consolidation are top 2026 cost-reduction mandates to scale order volume without adding back-office headcount.",
+      "url": "https://seekingalpha.com/article/4800123-lone-star-q4-earnings-call-transcript"
+    }
+  ],
+  "talks": [
+    {
+      "urn": "urn:sw:talk:mock-youtube-maya",
+      "account": "Northstar Freight",
+      "speaker_name": "Maya Patel",
+      "speaker_title": "VP of Supply Chain & Logistics",
+      "linkedin_url": "https://www.linkedin.com/in/maya-patel-supplychain",
+      "event": "Texas Supply Chain & AI Summit 2026",
+      "age_days_ago": 16,
+      "title": "Building Real-Time Shipment Exception Control Towers at {account} — Maya Patel (YouTube)",
+      "text": "Panel session featuring Maya Patel, VP of Supply Chain at {account}: candid breakdown of why spreadsheet tracking breaks at scale and how her team is actively evaluating AI-native automation for exception triage.",
+      "url": "https://www.youtube.com/watch?v=mock_northstar_supplychain_2026"
+    }
+  ],
+  "github": [
+    {
+      "urn": "urn:sw:gh:mock-mcp-repo",
+      "account": "Gulf Coast Logistics",
+      "org": "gulf-coast-eng",
+      "repo": "freight-mcp-agent-poc",
+      "age_days_ago": 6,
+      "title": "gulf-coast-eng/freight-mcp-agent-poc",
+      "text": "GitHub repo gulf-coast-eng/freight-mcp-agent-poc (Python) — Internal POC building an MCP server and AI agent data pipeline to reconcile freight exceptions and ERP invoices automatically.",
+      "url": "https://github.com/gulf-coast-eng/freight-mcp-agent-poc"
+    }
+  ]
+}
