@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app import accounts as accounts_store
+from app import buying_committee as bc_service
 from app.config import ALL_SOURCES
 from app.db import get_db, utc_now_iso
 from app.sources.utils import parse_iso_datetime
@@ -336,20 +337,6 @@ def _load_account_scoring_context(account_id: int) -> Optional[dict[str, Any]]:
             (account_id,),
         ).fetchall()
 
-        # Also check any assessments directly linked to account_id that might have empty evidence_ids
-        people_rows = conn.execute(
-            """
-            SELECT p.id, p.full_name, p.linkedin_url, p.email, p.email_verification_status,
-                   p.location, p.verified_at,
-                   pa.title, pa.role_category, pa.verification_status, pa.source
-            FROM person_affiliations pa
-            JOIN people p ON p.id = pa.person_id
-            WHERE pa.account_id = ? AND pa.is_current = 1
-            ORDER BY p.id ASC
-            """,
-            (account_id,),
-        ).fetchall()
-
     evidence_items: list[dict[str, Any]] = []
     for r in rows:
         evidence_items.append(
@@ -382,8 +369,14 @@ def _load_account_scoring_context(account_id: int) -> Optional[dict[str, Any]]:
             }
         )
 
-    stakeholders = [dict(p) for p in people_rows]
-    return {"account": acct, "evidence_items": evidence_items, "stakeholders": stakeholders}
+    committee = bc_service.get_buying_committee(account_id)
+    stakeholders = committee["stakeholders"] if committee else []
+    return {
+        "account": acct,
+        "evidence_items": evidence_items,
+        "stakeholders": stakeholders,
+        "buying_committee": committee,
+    }
 
 
 def _get_previous_snapshot(
@@ -674,22 +667,52 @@ def score_account_priority(
         evidence_reasons.append("No relevant supporting evidence stored yet")
 
     # ------------------------------------------------------------------
-    # 4. ACCESS (0-100): Identified stakeholders & existing relationships
+    # 4. ACCESS (0-100): Buying committee coverage, verification & intro routes
     # ------------------------------------------------------------------
     access_reasons: list[str] = []
     access_score = 0.0
-    dm_count = sum(1 for p in stakeholders if DECISION_MAKER_RE.search(str(p.get("title") or "")))
-    champ_count = sum(1 for p in stakeholders if CHAMPION_RE.search(str(p.get("title") or "")))
-    verified_ppl = sum(1 for p in stakeholders if str(p.get("verification_status") or "") == "verified")
+    committee = ctx.get("buying_committee") or {}
+    covered_roles: list[str] = list(committee.get("covered_roles") or [])
+    verified_ppl = sum(
+        1
+        for p in stakeholders
+        if str(p.get("affiliation_verification_status") or p.get("verification_status") or "") == "verified"
+    )
+    warm_routes = sum(
+        1
+        for p in stakeholders
+        if str(p.get("evidence_relationship") or "") == "relationship_route" or p.get("intro_route_notes")
+    )
+    expressed_pain_ppl = sum(
+        1 for p in stakeholders if str(p.get("evidence_relationship") or "") == "expressed_pain"
+    )
+    dm_count = sum(
+        1
+        for p in stakeholders
+        if p.get("buying_role") in ("economic_buyer", "functional_owner")
+        or DECISION_MAKER_RE.search(str(p.get("title") or ""))
+    )
+    champ_count = sum(
+        1
+        for p in stakeholders
+        if p.get("buying_role") == "potential_champion"
+        or CHAMPION_RE.search(str(p.get("title") or ""))
+    )
 
     if stakeholders:
-        access_score += min(45.0, len(stakeholders) * 15.0)
-        access_score += min(25.0, dm_count * 15.0 + champ_count * 10.0)
-        if verified_ppl > 0:
-            access_score += min(10.0, verified_ppl * 5.0)
+        # Reward distinct buying-committee role coverage + verified affiliations
+        role_coverage_pts = min(45.0, len(covered_roles) * 14.0) if covered_roles else min(30.0, len(stakeholders) * 12.0)
+        authority_pts = min(22.0, dm_count * 12.0 + champ_count * 8.0)
+        verif_pts = min(15.0, verified_ppl * 6.0)
+        expressed_pts = min(10.0, expressed_pain_ppl * 8.0)
+        access_score = min(100.0, role_coverage_pts + authority_pts + verif_pts + expressed_pts)
+        role_summary = f" covering {len(covered_roles)}/4 buying roles" if covered_roles else ""
         access_reasons.append(
-            f"{len(stakeholders)} stakeholder(s) identified ({dm_count} decision maker, {champ_count} champion)"
+            f"{len(stakeholders)} stakeholder(s) identified{role_summary} ({verified_ppl} verified affiliation)"
         )
+        if warm_routes > 0:
+            access_score = min(100.0, access_score + min(20.0, warm_routes * 15.0))
+            access_reasons.append(f"{warm_routes} warm intro route(s) recorded")
     else:
         access_reasons.append("No identified stakeholders yet")
 
@@ -927,6 +950,19 @@ def build_account_brief(
     acct = ctx["account"]
     evidence_items = ctx["evidence_items"]
     stakeholders = ctx["stakeholders"]
+    committee = ctx.get("buying_committee") or {
+        "account_id": account_id,
+        "account_name": acct["canonical_name"],
+        "stakeholders": stakeholders,
+        "missing_roles": [],
+        "covered_roles": [],
+        "expressed_pain_count": 0,
+        "likely_owner_count": 0,
+        "relationship_route_count": 0,
+        "verified_affiliation_count": 0,
+        "coverage_summary": "No stakeholders identified yet.",
+        "last_research_run": None,
+    }
     ref_now = datetime.now(timezone.utc)
 
     positive_items: list[dict[str, Any]] = []
@@ -1119,12 +1155,14 @@ def build_account_brief(
                 "detail": f"Incomplete coverage on {len(missing_srcs)} source(s): {', '.join(missing_srcs)}. Treated as uncertainty, not poor fit.",
             }
         )
-    if not any(DECISION_MAKER_RE.search(str(p.get("title") or "")) for p in stakeholders):
+    missing_bc_roles = committee.get("missing_roles") or []
+    if missing_bc_roles:
+        role_labels = ", ".join(str(m.get("label") or m.get("role")) for m in missing_bc_roles)
         unknowns.append(
             {
-                "topic": "Economic Buyer / Decision Maker",
+                "topic": "Buying Committee Coverage Gaps",
                 "status": "unknown",
-                "detail": "No verified economic buyer identified yet; stakeholder discovery recommended.",
+                "detail": f"Missing supported stakeholders for {len(missing_bc_roles)} role(s): {role_labels}. Run stakeholder discovery or identify warm intros.",
             }
         )
 
@@ -1162,19 +1200,30 @@ def build_account_brief(
             )
     elif not stakeholders:
         next_action = (
-            "Stakeholder Research Action: Evidence supports prioritizing this account, but no contacts are verified yet. "
-            "Identify the functional problem owner and economic buyer before outreach."
+            "Stakeholder Research Action: Evidence supports prioritizing this account, but no buying-committee contacts "
+            "are identified yet. Run Buying Committee Discovery to identify the functional owner, champion, and economic buyer."
         )
     else:
         lead_person = stakeholders[0]
+        rel_label = lead_person.get("evidence_relationship_label") or "Stakeholder"
         proof_hint = (
             f" Reference proof point: {profile['approved_proof_points'][0]}."
             if profile and profile.get("approved_proof_points")
             else ""
         )
+        ev_ref = (
+            f" grounded in Evidence #{clusters[0].representative['evidence_id']} ({clusters[0].representative['source']})"
+            if clusters
+            else ""
+        )
+        gap_hint = (
+            f" Still need coverage for: {', '.join(str(m.get('label')) for m in missing_bc_roles[:2])}."
+            if missing_bc_roles
+            else ""
+        )
         next_action = (
-            f"Outreach Action: Engage {lead_person['full_name']} ({lead_person.get('title') or 'Stakeholder'}) "
-            f"grounded in Evidence #{clusters[0].representative['evidence_id']} ({clusters[0].representative['source']}).{proof_hint}"
+            f"Outreach Action: Engage {lead_person['full_name']} ({lead_person.get('title') or 'Stakeholder'} · {rel_label})"
+            f"{ev_ref}.{proof_hint}{gap_hint}"
         )
 
     return {
@@ -1199,6 +1248,7 @@ def build_account_brief(
         "contrary_evidence": contrary_evidence,
         "unknowns": unknowns,
         "stakeholders": stakeholders,
+        "buying_committee": committee,
         "suggested_discovery_questions": discovery_questions,
         "recommended_next_action": next_action,
         "generated_at": utc_now_iso(),

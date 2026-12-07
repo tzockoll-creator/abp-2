@@ -617,7 +617,22 @@ def sum_live_spend_today_usd() -> float:
             """,
             (start_of_day,),
         ).fetchone()
-        return round(float(row["total_usd"] or 0.0), 4) if row else 0.0
+        total = float(row["total_usd"] or 0.0) if row else 0.0
+        # Include live stakeholder discovery spend when table exists (Migration 3+)
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='stakeholder_research_runs'"
+        ).fetchone()
+        if tbl:
+            s_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(estimated_cost_usd), 0.0) AS total_usd
+                FROM stakeholder_research_runs
+                WHERE mode = 'live' AND created_at >= ?
+                """,
+                (start_of_day,),
+            ).fetchone()
+            total += float(s_row["total_usd"] or 0.0) if s_row else 0.0
+        return round(total, 4)
 
 
 def mark_interrupted_scans_on_startup() -> list[int]:

@@ -761,3 +761,103 @@ class ProductProfileResponse(BaseModel):
     disqualifiers: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Buying Committee Discovery & Stakeholder Models
+# ---------------------------------------------------------------------------
+
+BuyingCommitteeRole = Literal[
+    "functional_owner",
+    "potential_champion",
+    "economic_buyer",
+    "technical_evaluator",
+    "other_stakeholder",
+]
+EvidenceRelationship = Literal[
+    "expressed_pain",
+    "likely_owner",
+    "relationship_route",
+    "unknown",
+]
+ContactVerificationStatus = Literal[
+    "verified",
+    "sourced_unverified",
+    "inferred",
+    "unverified",
+]
+
+
+class ContactDetailItem(BaseModel):
+    type: Literal["linkedin", "email", "website", "other"] = "linkedin"
+    value: str
+    source: str
+    verification_status: ContactVerificationStatus = "unverified"
+    verified_at: Optional[str] = None
+
+
+class BuyingCommitteeDiscoverRequest(BaseModel):
+    product_profile_id: Optional[int] = Field(
+        default=None,
+        description="Optional Product / Use-Case Profile ID to guide target personas and role queries.",
+    )
+    roles: list[BuyingCommitteeRole] = Field(
+        default_factory=lambda: [
+            "functional_owner",
+            "potential_champion",
+            "economic_buyer",
+            "technical_evaluator",
+        ],
+        min_length=1,
+        max_length=5,
+        description="Buying committee roles to research for this account.",
+    )
+    mock: bool = Field(
+        default=True,
+        description="When true, uses deterministic zero-spend mock stakeholder fixtures (zero external calls).",
+    )
+    verify_affiliation: bool = Field(
+        default=False,
+        description="When true in live mode and APIFY_API_TOKEN is configured, verifies current company affiliation via LinkedIn profile scraper.",
+    )
+    max_stakeholders: int = Field(
+        default=4,
+        ge=1,
+        le=10,
+        description="Maximum newly discovered stakeholders to persist in this run.",
+    )
+    max_budget_usd: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=10.0,
+        description="Hard estimated USD spend cap for this discovery run.",
+    )
+    depth: Literal["light", "standard", "deep"] = Field(
+        default="standard",
+        description="Research depth controlling query fan-out within the budget cap.",
+    )
+
+
+class ManualStakeholderCreateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=160)
+    title: str = Field(..., min_length=2, max_length=160)
+    buying_role: Optional[BuyingCommitteeRole] = None
+    evidence_relationship: EvidenceRelationship = "relationship_route"
+    linkedin_url: Optional[str] = Field(default=None, max_length=400)
+    email: Optional[str] = Field(default=None, max_length=200)
+    email_verification_status: ContactVerificationStatus = "unverified"
+    affiliation_verification_status: ContactVerificationStatus = "verified"
+    location: Optional[str] = Field(default=None, max_length=160)
+    identity_source: str = Field(default="manual_crm", max_length=300)
+    intro_route_notes: Optional[str] = Field(default=None, max_length=1000)
+    uncertainty_notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class BatchBuyingCommitteeDiscoverRequest(BaseModel):
+    product_profile_id: Optional[int] = None
+    top_n: int = Field(default=3, ge=1, le=10)
+    mock: bool = True
+    verify_affiliation: bool = False
+    max_stakeholders_per_account: int = Field(default=3, ge=1, le=8)
+    max_budget_usd: float = Field(default=0.50, ge=0.0, le=10.0)
+    only_recommended: bool = True

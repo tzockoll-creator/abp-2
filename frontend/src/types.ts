@@ -519,14 +519,136 @@ export interface AccountBriefResponse {
     status: string;
     detail: string;
   }>;
-  stakeholders: Array<{
-    id: number;
-    full_name: string;
-    linkedin_url?: string | null;
-    title?: string | null;
-    verification_status?: string | null;
-  }>;
+  stakeholders: BuyingCommitteeStakeholder[];
+  buying_committee?: BuyingCommitteeResponse;
   suggested_discovery_questions: string[];
   recommended_next_action: string;
   generated_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: Buying Committee Discovery & Stakeholder Coverage
+// ---------------------------------------------------------------------------
+
+export type BuyingCommitteeRole =
+  | "functional_owner"
+  | "potential_champion"
+  | "economic_buyer"
+  | "technical_evaluator"
+  | "other_stakeholder";
+
+export type EvidenceRelationship =
+  | "expressed_pain"
+  | "likely_owner"
+  | "relationship_route"
+  | "unknown";
+
+export type ContactVerificationStatus =
+  | "verified"
+  | "sourced_unverified"
+  | "inferred"
+  | "unverified";
+
+export interface ContactDetailItem {
+  type: string;
+  value: string;
+  source: string;
+  verification_status: ContactVerificationStatus;
+  verified_at?: string | null;
+}
+
+export interface BuyingCommitteeStakeholder {
+  person_id: number;
+  person_uid: string;
+  affiliation_id: number;
+  full_name: string;
+  title: string;
+  company_name: string;
+  buying_role: BuyingCommitteeRole;
+  buying_role_label: string;
+  evidence_relationship: EvidenceRelationship;
+  evidence_relationship_label: string;
+  supporting_evidence_ids: number[];
+  linkedin_url?: string | null;
+  email?: string | null;
+  email_verification_status: ContactVerificationStatus;
+  location?: string | null;
+  identity_sources: string[];
+  contact_details: ContactDetailItem[];
+  affiliation_verification_status: ContactVerificationStatus;
+  verified_at?: string | null;
+  source: string;
+  intro_route_notes?: string | null;
+  uncertainty_notes?: string | null;
+}
+
+export interface MissingRoleGap {
+  role: BuyingCommitteeRole;
+  label: string;
+  reason: string;
+}
+
+export interface StakeholderResearchRun {
+  id: number;
+  account_id: number;
+  product_profile_id?: number | null;
+  mode: "mock" | "live";
+  depth: string;
+  adapters_used: string[];
+  roles_requested: string[];
+  stakeholders_found: number;
+  missing_roles: string[];
+  provider_requests: number;
+  estimated_cost_usd: number;
+  warnings: string[];
+  created_at: string;
+}
+
+export interface BuyingCommitteeResponse {
+  account_id: number;
+  account_name: string;
+  stakeholders: BuyingCommitteeStakeholder[];
+  missing_roles: MissingRoleGap[];
+  covered_roles: string[];
+  expressed_pain_count: number;
+  likely_owner_count: number;
+  relationship_route_count: number;
+  verified_affiliation_count: number;
+  coverage_summary: string;
+  last_research_run?: StakeholderResearchRun | null;
+}
+
+export interface BuyingCommitteeDiscoverPayload {
+  product_profile_id?: number | null;
+  roles?: BuyingCommitteeRole[];
+  mock: boolean;
+  verify_affiliation?: boolean;
+  max_stakeholders?: number;
+  max_budget_usd?: number;
+  depth?: "light" | "standard" | "deep";
+}
+
+export interface BuyingCommitteeDiscoverResponse {
+  run_id: number;
+  mode: "mock" | "live";
+  newly_persisted_count: number;
+  provider_requests: number;
+  estimated_cost_usd: number;
+  warnings: string[];
+  buying_committee: BuyingCommitteeResponse;
+}
+
+export interface ManualStakeholderCreatePayload {
+  full_name: string;
+  title: string;
+  buying_role?: BuyingCommitteeRole;
+  evidence_relationship?: EvidenceRelationship;
+  linkedin_url?: string;
+  email?: string;
+  email_verification_status?: ContactVerificationStatus;
+  affiliation_verification_status?: ContactVerificationStatus;
+  location?: string;
+  identity_source?: string;
+  intro_route_notes?: string;
+  uncertainty_notes?: string;
 }

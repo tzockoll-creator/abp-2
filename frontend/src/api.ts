@@ -4,11 +4,15 @@ import type {
   AccountItem,
   AccountListResponse,
   AccountPrioritiesResponse,
+  BuyingCommitteeDiscoverPayload,
+  BuyingCommitteeDiscoverResponse,
+  BuyingCommitteeResponse,
   CsvImportCommitResponse,
   CsvImportPreviewResponse,
   CsvImportResolution,
   DismissReason,
   HealthStatus,
+  ManualStakeholderCreatePayload,
   PriorityWeights,
   ProductProfile,
   ProductProfileCreatePayload,
@@ -309,4 +313,38 @@ export async function fetchAccountBrief(
   }
   const resp = await fetch(`${API_BASE}/api/accounts/${accountId}/brief?${params.toString()}`);
   return parseResponse<AccountBriefResponse>(resp);
+}
+
+export async function fetchBuyingCommittee(
+  accountId: number
+): Promise<BuyingCommitteeResponse> {
+  const resp = await fetch(`${API_BASE}/api/accounts/${accountId}/buying-committee`);
+  return parseResponse<BuyingCommitteeResponse>(resp);
+}
+
+export async function discoverBuyingCommittee(
+  accountId: number,
+  payload: BuyingCommitteeDiscoverPayload
+): Promise<BuyingCommitteeDiscoverResponse> {
+  const resp = await fetch(
+    `${API_BASE}/api/accounts/${accountId}/buying-committee/discover`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseResponse<BuyingCommitteeDiscoverResponse>(resp);
+}
+
+export async function addManualStakeholder(
+  accountId: number,
+  payload: ManualStakeholderCreatePayload
+): Promise<{ person_id: number; buying_committee: BuyingCommitteeResponse }> {
+  const resp = await fetch(`${API_BASE}/api/accounts/${accountId}/stakeholders`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseResponse<{ person_id: number; buying_committee: BuyingCommitteeResponse }>(resp);
 }

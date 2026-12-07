@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from app import accounts as accounts_store
+from app import buying_committee as buying_committee_service
 from app import db
 from app import priorities as priority_engine
 from app.config import get_settings
@@ -23,9 +24,12 @@ from app.schemas import (
     AccountListResponse,
     AccountPatchRequest,
     AccountResponse,
+    BatchBuyingCommitteeDiscoverRequest,
+    BuyingCommitteeDiscoverRequest,
     CsvImportCommitRequest,
     CsvImportPreviewRequest,
     HealthResponse,
+    ManualStakeholderCreateRequest,
     ProductProfileCreateRequest,
     ProductProfilePatchRequest,
     ProductProfileResponse,
@@ -938,3 +942,157 @@ def get_account_brief_endpoint(
             detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
         )
     return brief
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Buying Committee Discovery & Stakeholder Coverage
+# ---------------------------------------------------------------------------
+
+
+@app.get(
+    "/api/accounts/{account_id}/buying-committee",
+    operation_id="get_account_buying_committee",
+    summary="Retrieve researched buying-committee stakeholders, role coverage, and explicit missing-role gaps",
+)
+def get_account_buying_committee_endpoint(account_id: int) -> dict[str, Any]:
+    committee = buying_committee_service.get_buying_committee(account_id)
+    if not committee:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return committee
+
+
+@app.post(
+    "/api/accounts/{account_id}/buying-committee/discover",
+    operation_id="discover_account_buying_committee",
+    summary="Run bounded buying-committee stakeholder discovery (mock or live public sources) for an account",
+)
+async def discover_account_buying_committee_endpoint(
+    account_id: int,
+    payload: BuyingCommitteeDiscoverRequest,
+) -> dict[str, Any]:
+    try:
+        result = await buying_committee_service.discover_buying_committee(
+            account_id,
+            product_profile_id=payload.product_profile_id,
+            roles=list(payload.roles),
+            mock=payload.mock,
+            verify_affiliation=payload.verify_affiliation,
+            max_stakeholders=payload.max_stakeholders,
+            max_budget_usd=payload.max_budget_usd,
+            depth=payload.depth,
+        )
+    except ValueError as exc:
+        if "DAILY_SPEND_LIMIT_EXCEEDED" in str(exc):
+            raise HTTPException(
+                status_code=429,
+                detail={"error_code": "DAILY_SPEND_LIMIT_EXCEEDED", "message": str(exc)},
+            ) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not result:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return result
+
+
+@app.post(
+    "/api/accounts/{account_id}/stakeholders",
+    status_code=201,
+    operation_id="add_manual_stakeholder",
+    summary="Record a known stakeholder or warm introduction route with explicit source and verification status",
+)
+def add_manual_stakeholder_endpoint(
+    account_id: int,
+    payload: ManualStakeholderCreateRequest,
+) -> dict[str, Any]:
+    result = buying_committee_service.add_manual_stakeholder(account_id, payload)
+    if not result:
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "ACCOUNT_NOT_FOUND", "message": f"Account {account_id} not found."},
+        )
+    return result
+
+
+@app.post(
+    "/api/priorities/discover-top",
+    operation_id="discover_buying_committees_for_top_priorities",
+    summary="Run bounded stakeholder discovery across the top N prioritized accounts within an explicit total USD cap",
+)
+async def discover_top_priorities_buying_committee_endpoint(
+    payload: BatchBuyingCommitteeDiscoverRequest,
+) -> dict[str, Any]:
+    ranked = priority_engine.rank_account_priorities(
+        product_profile_id=payload.product_profile_id,
+        limit=payload.top_n,
+    )
+    targets = list(ranked["recommended"])
+    if not payload.only_recommended and len(targets) < payload.top_n:
+        needed = payload.top_n - len(targets)
+        targets.extend(ranked["insufficient_evidence"][:needed])
+
+    remaining_budget = payload.max_budget_usd
+    results: list[dict[str, Any]] = []
+    total_cost = 0.0
+    total_requests = 0
+    warnings: list[str] = []
+
+    for acct_item in targets[: payload.top_n]:
+        if not payload.mock and remaining_budget <= 0.0:
+            warnings.append(
+                f"Stopped batch discovery after {len(results)} account(s) because total max_budget_usd (${payload.max_budget_usd:.2f}) was exhausted."
+            )
+            break
+        per_acct_budget = (
+            remaining_budget
+            if payload.mock
+            else round(remaining_budget / max(1, len(targets) - len(results)), 4)
+        )
+        try:
+            res = await buying_committee_service.discover_buying_committee(
+                int(acct_item["account_id"]),
+                product_profile_id=payload.product_profile_id,
+                mock=payload.mock,
+                verify_affiliation=payload.verify_affiliation,
+                max_stakeholders=payload.max_stakeholders_per_account,
+                max_budget_usd=per_acct_budget,
+            )
+        except ValueError as exc:
+            if "DAILY_SPEND_LIMIT_EXCEEDED" in str(exc):
+                raise HTTPException(
+                    status_code=429,
+                    detail={"error_code": "DAILY_SPEND_LIMIT_EXCEEDED", "message": str(exc)},
+                ) from exc
+            warnings.append(f"{acct_item['canonical_name']}: {exc}")
+            continue
+
+        if res:
+            total_cost = round(total_cost + float(res["estimated_cost_usd"]), 4)
+            total_requests += int(res["provider_requests"])
+            remaining_budget = max(0.0, round(payload.max_budget_usd - total_cost, 4))
+            results.append(
+                {
+                    "account_id": acct_item["account_id"],
+                    "canonical_name": acct_item["canonical_name"],
+                    "newly_persisted_count": res["newly_persisted_count"],
+                    "stakeholder_count": len(res["buying_committee"]["stakeholders"]),
+                    "missing_roles_count": len(res["buying_committee"]["missing_roles"]),
+                    "estimated_cost_usd": res["estimated_cost_usd"],
+                    "warnings": res["warnings"],
+                }
+            )
+
+    return {
+        "mode": "mock" if payload.mock else "live",
+        "accounts_processed": len(results),
+        "total_provider_requests": total_requests,
+        "total_estimated_cost_usd": total_cost,
+        "max_budget_usd": payload.max_budget_usd,
+        "warnings": warnings,
+        "results": results,
+    }

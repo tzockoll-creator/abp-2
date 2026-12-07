@@ -684,9 +684,80 @@ def _migration_002_phase3_priorities_and_profiles(conn: sqlite3.Connection) -> N
     )
 
 
+def _migration_003_phase4_buying_committee(conn: sqlite3.Connection) -> None:
+    """Adds Phase 4 buying-committee metadata on people/affiliations and stakeholder_research_runs."""
+    people_cols = {
+        str(r["name"]) for r in conn.execute("PRAGMA table_info(people)").fetchall()
+    }
+    if "contact_details_json" not in people_cols:
+        conn.execute(
+            "ALTER TABLE people ADD COLUMN contact_details_json TEXT NOT NULL DEFAULT '[]'"
+        )
+
+    aff_cols = {
+        str(r["name"])
+        for r in conn.execute("PRAGMA table_info(person_affiliations)").fetchall()
+    }
+    if "evidence_relationship" not in aff_cols:
+        conn.execute(
+            "ALTER TABLE person_affiliations ADD COLUMN evidence_relationship TEXT NOT NULL DEFAULT 'likely_owner'"
+        )
+    if "buying_role" not in aff_cols:
+        conn.execute(
+            "ALTER TABLE person_affiliations ADD COLUMN buying_role TEXT"
+        )
+    if "supporting_evidence_ids_json" not in aff_cols:
+        conn.execute(
+            "ALTER TABLE person_affiliations ADD COLUMN supporting_evidence_ids_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "intro_route_notes" not in aff_cols:
+        conn.execute(
+            "ALTER TABLE person_affiliations ADD COLUMN intro_route_notes TEXT"
+        )
+    if "uncertainty_notes" not in aff_cols:
+        conn.execute(
+            "ALTER TABLE person_affiliations ADD COLUMN uncertainty_notes TEXT"
+        )
+
+    # Mark historical affiliations that authored evidence rows as `expressed_pain`
+    conn.execute(
+        """
+        UPDATE person_affiliations
+        SET evidence_relationship = 'expressed_pain'
+        WHERE person_id IN (
+            SELECT DISTINCT person_id FROM evidence WHERE person_id IS NOT NULL
+        )
+        """
+    )
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS stakeholder_research_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            product_profile_id INTEGER REFERENCES product_profiles(id) ON DELETE SET NULL,
+            mode TEXT NOT NULL CHECK (mode IN ('mock', 'live')),
+            depth TEXT NOT NULL DEFAULT 'standard',
+            adapters_used_json TEXT NOT NULL DEFAULT '[]',
+            roles_requested_json TEXT NOT NULL DEFAULT '[]',
+            stakeholders_found INTEGER NOT NULL DEFAULT 0,
+            missing_roles_json TEXT NOT NULL DEFAULT '[]',
+            provider_requests INTEGER NOT NULL DEFAULT 0,
+            estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+            warnings_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stakeholder_runs_account
+            ON stakeholder_research_runs(account_id, created_at DESC, id DESC);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "phase2_persistent_book_of_business_and_evidence_assessments", _migration_001_phase2_book_of_business),
     (2, "phase3_explainable_priorities_and_profile_fields", _migration_002_phase3_priorities_and_profiles),
+    (3, "phase4_buying_committee_and_stakeholder_runs", _migration_003_phase4_buying_committee),
 ]
 
 
